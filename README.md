@@ -2,6 +2,9 @@
 
 **Wakes you if you fall asleep at your computer.**
 
+**⬇ [Download the latest version](https://github.com/GittyGrae74/sleepwatch/releases)**
+(a `.deb` for Debian 13 or similar, with GNOME), then follow [Install](#install).
+
 Sleepwatch is a small alarm for the GNOME desktop. During the hours you choose, it
 watches for mouse and keyboard input. If there's none for a set time (15 minutes by
 default), it decides you've probably nodded off, then plays a looping alarm and
