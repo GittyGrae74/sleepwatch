@@ -102,7 +102,7 @@ who may see your screen, is sensitive to flashing or flickering light.
 ## Install
 
 ```sh
-sudo apt install ./sleepwatch_0.1.0~beta1_all.deb
+sudo apt install ./sleepwatch_0.1.0.beta1_all.deb   # the file from the Releases page
 ```
 
 Start it now and at every login (run as your normal user, not root):
