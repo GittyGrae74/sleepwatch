@@ -1,0 +1,10 @@
+build/
+dist/
+__pycache__/
+*.pyc
+sleepwatch.service.tmp
+debian/sleepwatch/
+debian/.debhelper/
+debian/debhelper-build-stamp
+debian/files
+debian/*.substvars

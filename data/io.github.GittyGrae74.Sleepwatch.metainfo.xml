@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Copyright (C) 2026 G.Nicholls <42694741+GittyGrae74@users.noreply.github.com> -->
+<component type="desktop-application">
+  <id>io.github.GittyGrae74.Sleepwatch</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <name>Sleepwatch</name>
+  <summary>Wakes you if you fall asleep at your computer</summary>
+  <developer id="io.github.gittygrae74">
+    <name>G.Nicholls</name>
+  </developer>
+  <description>
+    <p>
+      Sleepwatch notices when you have fallen asleep at your computer and wakes you
+      up. During the hours you choose, if there is no mouse or keyboard input for a
+      set time (15 minutes by default), it sounds a looping alarm and shows a large,
+      slowly changing alarm window. Moving the mouse stops it.
+    </p>
+    <p>Features:</p>
+    <ul>
+      <li>Alarm only within your chosen active hours, with an optional carry-on past the end time if you were inactive</li>
+      <li>Check mode: after you wake, three click-to-confirm checks a few minutes apart; a missed check sounds the alarm again</li>
+      <li>Your own alarm sounds, played at random, in turn, or one chosen file</li>
+      <li>Soundscape: 3–7 of 20 built-in sounds (buzzers, drums, cymbals, animals, laughter) each repeating on its own random schedule</li>
+      <li>Week, 36-hour and 30-minute graphs of when you were awake or drowsy</li>
+      <li>Video mode: during long videos, gentle orb check-ins instead of the sleep timer</li>
+      <li>Optional full-screen “shadow drops” (off by default, with a light-sensitivity warning)</li>
+      <li>No network use: everything stays on your computer</li>
+    </ul>
+    <p>Requires the GNOME desktop (it reads GNOME's idle timer).</p>
+  </description>
+  <launchable type="desktop-id">io.github.GittyGrae74.Sleepwatch.desktop</launchable>
+  <url type="homepage">https://github.com/GittyGrae74/sleepwatch</url>
+  <url type="bugtracker">https://github.com/GittyGrae74/sleepwatch/issues</url>
+  <categories>
+    <category>Utility</category>
+  </categories>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.1.0~beta1" date="2026-12-08" type="development">
+      <description>
+        <p>First public beta.</p>
+      </description>
+    </release>
+  </releases>
+</component>

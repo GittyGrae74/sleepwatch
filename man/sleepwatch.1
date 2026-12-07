@@ -1,0 +1,82 @@
+.\" SPDX-License-Identifier: GPL-3.0-or-later
+.\" Copyright (C) 2026 G.Nicholls <42694741+GittyGrae74@users.noreply.github.com>
+.TH SLEEPWATCH 1 "December 2026" "sleepwatch 0.1.0~beta1" "User Commands"
+.SH NAME
+sleepwatch \- wake you if you fall asleep at your computer
+.SH SYNOPSIS
+.B sleepwatch
+.RB [ \-\-background " | " \-\-version " | " \-\-help ]
+.SH DESCRIPTION
+.B sleepwatch
+watches for mouse and keyboard input using GNOME's idle timer. During the active
+hours you choose (22:00 to 10:00 by default), if there is no input for a set time
+(15 minutes by default) it decides you have probably fallen asleep. It then plays a
+looping alarm sound and shows a large alarm window. Moving the mouse stops the alarm.
+.PP
+After an alarm, the optional check mode shows three click-to-dismiss checks a few
+minutes apart, each only after a short spell without input. A check left unclicked
+for 3 minutes sounds the alarm again. The third check suggests that rest may be due
+and ends check mode.
+.PP
+In video mode, while a browser or video player is playing, the normal rule pauses.
+After you have watched longer than your usual video length, a pulsing orb appears
+every 2 minutes; moving the mouse hides it for a while. After 3 ignored orbs the
+alarm sounds in half the normal time unless you move.
+.PP
+Running
+.B sleepwatch
+while it is already running opens its window, which shows week, 36-hour and
+30-minute graphs of activity and holds all settings. A tray icon is shown when the
+AppIndicator GNOME Shell extension is enabled.
+.PP
+Sleepwatch makes no network connections. All data stays in the files listed below.
+.SH OPTIONS
+.TP
+.B \-\-background
+Start without opening the window. Used when starting at login.
+.TP
+.B \-\-version
+Print the version and exit.
+.TP
+.BR \-h ", " \-\-help
+Print a short usage message and exit.
+.SH STARTING AT LOGIN
+The package installs a systemd user service, which is not enabled by default.
+Each user who wants Sleepwatch to start at login runs:
+.PP
+.RS
+systemctl \-\-user enable \-\-now sleepwatch.service
+.RE
+.SH FILES
+.TP
+.I ~/sleep-status.txt
+Current status: "likely asleep" or "unlikely sleeping".
+.TP
+.I ~/sleep-log.txt
+One line per detected sleep.
+.TP
+.I ~/sleepwatch-sounds/
+Your alarm sounds (.ogg, .oga, .opus, .wav, .mp3, .flac, .m4a). If empty, the
+freedesktop alarm-clock sound is used.
+.TP
+.I /usr/share/sleepwatch/sounds/
+The built-in sound library (20 sounds) used by the Soundscape alarm, which plays
+3 to 7 chosen sounds, each on its own random schedule.
+.TP
+.I ~/.config/sleepwatch/config.json
+Settings.
+.TP
+.I ~/.local/share/sleepwatch/
+Activity history used for the graphs, kept for 90 days.
+.SH WARNING
+The optional "shadow drops" setting makes the whole screen go briefly black while
+the alarm rings. Sudden changes in light can trigger seizures in people with
+photosensitive epilepsy. It is off by default and can only be turned on after
+acknowledging a warning.
+.SH LIMITATIONS
+Requires GNOME (Mutter), because it reads GNOME's idle timer. It cannot tell sleep
+apart from simply being away from the computer.
+.SH LICENSE
+GNU General Public License, version 3 or later. There is NO WARRANTY.
+.SH SEE ALSO
+.BR systemctl (1)

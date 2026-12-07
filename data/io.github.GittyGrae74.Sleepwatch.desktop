@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Sleepwatch
+GenericName=Fell-asleep alarm
+Comment=Wakes you if you fall asleep at your computer
+Exec=sleepwatch
+Icon=weather-clear-night-symbolic
+Terminal=false
+Categories=Utility;
+Keywords=sleep;alarm;awake;idle;nap;
+StartupNotify=false

@@ -1,0 +1,13 @@
+[Unit]
+Description=Sleepwatch - wakes you if you fall asleep at your computer
+Documentation=man:sleepwatch(1)
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+ExecStart=/usr/bin/sleepwatch --background
+Restart=on-failure
+RestartSec=30
+
+[Install]
+WantedBy=graphical-session.target
