@@ -9,6 +9,8 @@ shows a large alarm window until you move the mouse.
 
 It's an alarm first. The activity graphs are a bonus for your own curiosity.
 
+![The alarm window: "Wake up", a timer, and "Move the mouse to stop the alarm"](screenshots/alarm.png)
+
 ## 🧪 Beta testers wanted
 
 This is a **beta**. It works on its author's Debian 13 GNOME desktop, and now
@@ -66,6 +68,17 @@ over the beta without losing anything.
   30 minutes, coloured from awake green to asleep navy. Blank means no data.
 - **Tray icon** with status and quick toggles.
 - **Warnings** if it can't read input, or wasn't running while you were logged in.
+
+## Screenshots
+
+**Main window:** activity graphs (green = awake, deepening blue = longer without
+input) and settings.
+
+![Main window with week, 36-hour and 30-minute activity graphs and settings](screenshots/main-window.png)
+
+| Soundscape sounds | Tray menu |
+|---|---|
+| ![Choosing 3 to 7 built-in sounds for the soundscape alarm](screenshots/soundscape.png) | ![Tray menu with status, timeline, alarm and check-mode toggles](screenshots/tray-menu.png) |
 
 ## Privacy
 

@@ -35,6 +35,24 @@
   <categories>
     <category>Utility</category>
   </categories>
+  <screenshots>
+    <screenshot type="default">
+      <caption>The main window: activity graphs and settings</caption>
+      <image type="source" width="1366" height="739">https://raw.githubusercontent.com/GittyGrae74/sleepwatch/main/screenshots/main-window.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>The alarm window that appears when you seem to have fallen asleep</caption>
+      <image type="source" width="1366" height="768">https://raw.githubusercontent.com/GittyGrae74/sleepwatch/main/screenshots/alarm.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Choosing sounds for the soundscape alarm</caption>
+      <image type="source" width="534" height="660">https://raw.githubusercontent.com/GittyGrae74/sleepwatch/main/screenshots/soundscape.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>The tray menu</caption>
+      <image type="source" width="530" height="394">https://raw.githubusercontent.com/GittyGrae74/sleepwatch/main/screenshots/tray-menu.png</image>
+    </screenshot>
+  </screenshots>
   <content_rating type="oars-1.1"/>
   <releases>
     <release version="0.1.0~beta1" date="2026-12-08" type="development">

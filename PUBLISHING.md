@@ -16,7 +16,7 @@ Steps to go from "running it on my own PC" to "shared with the Linux community".
   `…@users.noreply.github.com` address is an option).
 - [ ] `make check` and `./build-deb.sh`: both should finish without errors, and
   lintian should print nothing.
-- [ ] Optional: take 1–2 screenshots (the graphs window and the alarm) for the
+- [x] Optional: take 1–2 screenshots (the graphs window and the alarm) for the
   README and add them to the metainfo file as `<screenshots>`.
 - [ ] Optional: draw an app icon. It currently uses the system's
   `weather-clear-night-symbolic` icon, which works but isn't distinctive.
