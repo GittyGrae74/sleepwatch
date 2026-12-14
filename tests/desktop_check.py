@@ -144,6 +144,30 @@ tall.show_all()
 pump()
 tall.get_pixbuf().savev(os.path.join(OUT, "main.png"), "png", [], [])
 
+# settings tiles: every option has hover help, and the summaries follow the settings
+missing = []
+def walk(widget, tile):
+    if isinstance(widget, (Gtk.SpinButton, Gtk.CheckButton, Gtk.ComboBox, Gtk.Scale,
+                           Gtk.Button, Gtk.ColorButton)) and not widget.get_tooltip_text():
+        missing.append(f"{tile}: {type(widget).__name__} {getattr(widget, 'get_label', lambda: '')()}")
+    if isinstance(widget, Gtk.Container) and not isinstance(widget, (Gtk.ComboBox, Gtk.SpinButton,
+                                                                       Gtk.Button)):
+        for c in widget.get_children():
+            walk(c, tile)
+for (key, *_), pop in zip(app.TILES, app.popovers):
+    walk(pop.get_child(), key)
+check("every option has hover help", not missing, "; ".join(missing))
+check("six tiles, each with a box", len(app.popovers) == 6 and len(app.tile_summaries) == 6)
+app.set_setting("idle_limit_min", 20)
+app.set_setting("duck_others", False)
+check("tile summaries follow the settings",
+      "after 20 min" in app.tile_summaries["when"].get_text()
+      and app.tile_summaries["others"].get_text().startswith("Left alone"),
+      f"{app.tile_summaries['when'].get_text()} | {app.tile_summaries['others'].get_text()}")
+app.set_setting("check_mode", False)  # as the tray menu does
+check("check mode from the tray shows in its box",
+      app.settings_widgets["check_mode"].get_active() is False)
+
 win = app.open_inspect()
 pump()
 area = app.areas[-1]

@@ -57,7 +57,8 @@ import gi
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
 gi.require_version("Gst", "1.0")
-from gi.repository import Gdk, Gio, GLib, Gst, Gtk  # noqa: E402
+gi.require_version("Pango", "1.0")
+from gi.repository import Gdk, Gio, GLib, Gst, Gtk, Pango  # noqa: E402
 
 try:
     gi.require_version("AyatanaAppIndicator3", "0.1")
@@ -682,6 +683,7 @@ class SleepWatch(Gtk.Application):
         self.cancelled = False       # alarms stopped until the next active period
         self.was_in_hours = None
         self.settings_widgets = {}
+        self.popovers = []           # the settings tiles' option boxes
         # video mode
         self.video = None            # {"start", "last_seen", "title"} while a video plays
         self.orb_win = None
@@ -1840,6 +1842,7 @@ class SleepWatch(Gtk.Application):
             self.menu_cancel.set_visible(self.carry_active)
         if self.window:
             self.status_label.set_text(self.summary_text())
+            self.refresh_tiles()
             for area in self.areas:
                 area.queue_draw()
 
@@ -1906,134 +1909,269 @@ class SleepWatch(Gtk.Application):
                           f'<span foreground="{hexc(SLEEP_MARK)}">▬</span> detected sleep    '
                           f'□ no data    '
                           f'<span foreground="{hexc(PROBLEM_MARK)}">▬</span> logged in, not recorded')
+        legend.set_tooltip_text("Colour shows drowsiness: it drifts from green towards "
+                                "blue the longer you go without input, and real use snaps it "
+                                "back. Past the sleep limit it keeps darkening.")
         top.pack_end(legend, False, False, 0)
         box.pack_start(top, False, False, 0)
 
         # colour is the data on these two, so the bars can be slim
-        self.add_graph(box, "Past week   (scroll sideways for earlier weeks; drag across any "
-                            "graph to inspect that part)", "week", 72)
-        self.add_graph(box, "Past 36 hours", "36h", 76)
-        self.add_graph(box, "Past 30 minutes   (white ticks = mouse/keyboard input)", "30m", 90)
+        self.add_graph(box, "Past week", "week", 72,
+                       "Each day from midnight to midnight. Scroll sideways for earlier "
+                       "weeks (up to 4). Drag across any graph to inspect that part.")
+        self.add_graph(box, "Past 36 hours", "36h", 76,
+                       "The last day and a half. Hover for the time and how drowsy you "
+                       "were; drag across part of it to inspect that part.")
+        self.add_graph(box, "Past 30 minutes", "30m", 90,
+                       "Every 10-second check. White ticks are mouse or keyboard input.")
 
-        row = Gtk.Box(spacing=8)
-        row.pack_start(Gtk.Label(label="Alarm"), False, False, 0)
+        row = Gtk.Box(spacing=8, margin_top=6)
+        alarm_label = Gtk.Label()
+        alarm_label.set_markup("<b>Alarm</b>")
+        row.pack_start(alarm_label, False, False, 0)
         self.alarm_switch = Gtk.Switch(active=self.cfg["alarm_enabled"], valign=Gtk.Align.CENTER)
         self.alarm_switch.connect("notify::active",
                                   lambda s, _: self.set_alarm_enabled(s.get_active()))
+        self.alarm_switch.set_tooltip_text(
+            "Turns the alarm on or off. When it's off, sleeps are still detected and "
+            "drawn on the graphs, but nothing rings.")
         row.pack_start(self.alarm_switch, False, False, 0)
-        row.pack_start(Gtk.Label(label="   Sound"), False, False, 0)
-        self.sound_combo = Gtk.ComboBoxText()
-        self.sound_combo.connect("changed", self.sound_chosen)
-        row.pack_start(self.sound_combo, False, False, 0)
-        choose = Gtk.Button(label="Choose sounds…")
-        choose.set_tooltip_text("Pick 3–7 sounds for the Soundscape alarm")
-        choose.connect("clicked", self.choose_soundscape)
-        row.pack_start(choose, False, False, 0)
-        row.pack_start(Gtk.Label(label="   Volume"), False, False, 0)
-        vol = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 10, 150, 5)
-        vol.set_value(self.cfg["alarm_volume"])
-        vol.set_size_request(110, -1)
-        vol.set_value_pos(Gtk.PositionType.RIGHT)
-        vol.connect("format-value", lambda _s, v: f"{v:.0f}%")
-        vol.set_tooltip_text("Alarm loudness. Over 100% makes it louder than the sound "
-                             "file itself, which may distort a little.")
-        vol.connect("value-changed", self.volume_changed)
-        row.pack_start(vol, False, False, 0)
-        for label, fn in (("Test sound", lambda *_: self.play_alarm()),
-                          ("Test alarm", lambda *_: self.start_ringing("test")),
-                          ("Stop sound", lambda *_: self.stop_alarm()),
-                          ("Sounds folder", self.open_sounds_folder),
-                          ("Inspect…", lambda *_: self.open_inspect())):
+        for label, fn, tip in (
+                ("Inspect…", lambda *_: self.open_inspect(),
+                 "Look at any time range in the last 90 days, with totals."),
+                ("Test alarm", lambda *_: self.start_ringing("test"),
+                 "Rings the alarm now, exactly as it would for a sleep. Move the mouse "
+                 "after a few seconds to stop it.")):
             b = Gtk.Button(label=label)
+            b.set_tooltip_text(tip)
             b.connect("clicked", fn)
-            row.pack_start(b, False, False, 0)
+            row.pack_end(b, False, False, 0)
         box.pack_start(row, False, False, 0)
-        box.pack_start(self.build_settings(), False, False, 0)
+        box.pack_start(self.build_tiles(), False, False, 0)
 
         self.window = w
         self.fill_sound_combo()
         self.refresh_ui()
 
-    def build_settings(self):
-        frame = Gtk.Frame(label=" Settings ")
-        grid = Gtk.Grid(column_spacing=8, row_spacing=8, margin=10)
-        frame.add(grid)
+    # -- settings: six tiles, each opening a box of options
+    TILES = (
+        ("when", "alarm-symbolic", "When",
+         "The hours Sleepwatch watches for sleep, and how long without mouse or keyboard "
+         "input counts as asleep."),
+        ("sound", "audio-volume-high-symbolic", "Sound",
+         "What the alarm plays and how loud. Try it out here."),
+        ("screen", "video-display-symbolic", "Alarm screen",
+         "The big window shown while the alarm rings, and how it lights up."),
+        ("others", "audio-speakers-symbolic", "Other sound",
+         "Turns videos and music down while the alarm rings, then puts them back."),
+        ("after", "object-select-symbolic", "After waking",
+         "Click-to-confirm checks after the alarm, so you don't drift off again."),
+        ("video", "video-x-generic-symbolic", "Video mode",
+         "While a video plays, small orbs check on you instead of the normal sleep rule."),
+    )
 
-        def spin(lo, hi, step, value, on_change, two_digits=False):
-            s = Gtk.SpinButton.new_with_range(lo, hi, step)
-            s.set_value(value)
-            if two_digits:
-                s.connect("output", lambda sp: sp.set_text(f"{int(sp.get_value()):02d}") or True)
-            s.connect("value-changed", lambda sp: on_change(int(sp.get_value())))
+    def build_tiles(self):
+        grid = Gtk.Grid(column_spacing=8, row_spacing=8, column_homogeneous=True)
+        self.tile_summaries = {}
+        builders = {"when": self.box_when, "sound": self.box_sound,
+                    "screen": self.box_screen, "others": self.box_others,
+                    "after": self.box_after, "video": self.box_video}
+        for i, (key, icon, title, tip) in enumerate(self.TILES):
+            button = Gtk.MenuButton()
+            button.set_tooltip_text(tip + "\nClick to change.")
+            inner = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, margin=6)
+            head = Gtk.Box(spacing=8)
+            head.pack_start(Gtk.Image.new_from_icon_name(icon, Gtk.IconSize.LARGE_TOOLBAR),
+                            False, False, 0)
+            name = Gtk.Label(xalign=0)
+            name.set_markup(f"<b>{title}</b>")
+            head.pack_start(name, False, False, 0)
+            head.pack_end(Gtk.Image.new_from_icon_name("pan-down-symbolic", Gtk.IconSize.MENU),
+                          False, False, 0)
+            inner.pack_start(head, False, False, 0)
+            summary = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.END)
+            summary.get_style_context().add_class("dim-label")
+            inner.pack_start(summary, False, False, 0)
+            button.add(inner)
+            self.tile_summaries[key] = summary
+
+            pop = Gtk.Popover(relative_to=button, position=Gtk.PositionType.BOTTOM)
+            content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin=14)
+            heading = Gtk.Label(xalign=0)
+            heading.set_markup(f"<b>{title}</b>")
+            content.pack_start(heading, False, False, 0)
+            content.pack_start(builders[key](), False, False, 0)
+            content.show_all()
+            pop.add(content)
+            button.set_popover(pop)
+            self.popovers.append(pop)
+            grid.attach(button, i % 3, i // 3, 1, 1)
+        self.refresh_tiles()
+        return grid
+
+    def tile_text(self, key):
+        c = self.cfg
+        if key == "when":
+            return f"{c['watch_from']}–{c['watch_until']} · asleep after {c['idle_limit_min']} min"
+        if key == "sound":
+            names = {"random": "Random", "rotate": "Take turns", "mix": "Mix",
+                     "soundscape": f"Soundscape ({len(c.get('soundscape', []))})"}
+            return f"{names.get(c['alarm_sound'], c['alarm_sound'])} · {c['alarm_volume']}%"
+        if key == "screen":
+            if not c["alarm_window"]:
+                return "No window, sound only"
+            s = "Strong pulse" if c["alarm_pulse"] == "strong" else "Soft pulse"
+            if c["alarm_pulse"] == "strong" and c["flash_colour_every"]:
+                s += " · colour flashes"
+            if c["shadow_drops"]:
+                s += " · shadow drops"
             return s
+        if key == "others":
+            s = f"Down to {c['duck_level']}%" if c["duck_others"] else "Left alone"
+            return s + (" · alarm rises" if c["ramp"] else "")
+        if key == "after":
+            s = (f"{CHECKS_TOTAL} checks · every {c['check_interval_min']} min"
+                 if c["check_mode"] else "No checks")
+            return s + (" · carries on" if c["carry_on"] else "")
+        if key == "video":
+            if not c["video_mode"]:
+                return "Off"
+            learned = c["video_learn"] and len(self.learned_lengths()) >= 5
+            return f"Orbs after {self.video_avg_min()} min" + (" (learned)" if learned else "")
+        return ""
 
-        def hours_picker(key):
-            h, m = (int(v) for v in self.cfg[key].split(":"))
-            box = Gtk.Box(spacing=2)
-            hs = spin(0, 23, 1, h, lambda _: None, True)
-            ms = spin(0, 55, 5, m, lambda _: None, True)
-            save = lambda *_: self.set_setting(  # noqa: E731
-                key, f"{int(hs.get_value()):02d}:{int(ms.get_value()):02d}")
-            hs.connect("value-changed", save)
-            ms.connect("value-changed", save)
-            box.pack_start(hs, False, False, 0)
-            box.pack_start(Gtk.Label(label=":"), False, False, 0)
-            box.pack_start(ms, False, False, 0)
-            return box
+    def refresh_tiles(self):
+        for key, label in getattr(self, "tile_summaries", {}).items():
+            label.set_text(self.tile_text(key))
 
-        def check(label, key):
-            c = Gtk.CheckButton(label=label, active=self.cfg[key])
-            c.connect("toggled", lambda cb: self.set_setting(key, cb.get_active()))
-            self.settings_widgets[key] = c
-            return c
+    def close_popovers(self):
+        for p in self.popovers:
+            p.popdown()
 
-        def lab(text):
-            return Gtk.Label(label=text, xalign=0)
+    # the boxes' controls
+    def spin(self, lo, hi, step, value, on_change, tip=None, two_digits=False):
+        s = Gtk.SpinButton.new_with_range(lo, hi, step)
+        s.set_value(value)
+        if two_digits:
+            s.connect("output", lambda sp: sp.set_text(f"{int(sp.get_value()):02d}") or True)
+        s.connect("value-changed", lambda sp: on_change(int(sp.get_value())))
+        if tip:
+            s.set_tooltip_text(tip)
+        return s
 
-        row = [lab("Active hours"), hours_picker("watch_from"), lab("to"),
-               hours_picker("watch_until"), lab("    Asleep after"),
-               spin(1, 180, 1, self.cfg["idle_limit_min"],
-                    lambda v: self.set_setting("idle_limit_min", v)),
-               lab("min without input")]
-        for i, wdg in enumerate(row):
-            grid.attach(wdg, i, 0, 1, 1)
+    def check(self, label, key, tip):
+        c = Gtk.CheckButton(label=label, active=self.cfg[key])
+        c.connect("toggled", lambda cb: self.set_setting(key, cb.get_active()))
+        c.set_tooltip_text(tip)
+        self.settings_widgets[key] = c
+        return c
 
-        row = [check("Alarm window", "alarm_window"), check("Check mode", "check_mode"),
-               lab("every"),
-               spin(1, 30, 1, self.cfg["check_interval_min"],
-                    lambda v: self.set_setting("check_interval_min", v)),
-               lab("min, shown after"),
-               spin(15, 300, 5, self.cfg["check_quiet_sec"],
-                    lambda v: self.set_setting("check_quiet_sec", v)),
-               lab("s without input")]
-        for i, wdg in enumerate(row):
-            grid.attach(wdg, i, 1, 1, 1)
+    @staticmethod
+    def line(*widgets, tip=None):
+        """One row of a box: labels (given as text) and controls, left to right."""
+        row = Gtk.Box(spacing=8)
+        for wdg in widgets:
+            if isinstance(wdg, str):
+                wdg = Gtk.Label(label=wdg, xalign=0)
+                if tip:
+                    wdg.set_tooltip_text(tip)
+            row.pack_start(wdg, False, False, 0)
+        return row
 
-        pulse = Gtk.Box(spacing=8)
-        pulse.pack_start(lab("Alarm window light:"), False, False, 0)
+    @staticmethod
+    def note(text):
+        n = Gtk.Label(xalign=0, wrap=True, max_width_chars=48)
+        n.set_markup(f"<small>{GLib.markup_escape_text(text)}</small>")
+        n.get_style_context().add_class("dim-label")
+        return n
+
+    @staticmethod
+    def stack(*rows):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        for r in rows:
+            box.pack_start(r, False, False, 0)
+        return box
+
+    def hours_picker(self, key, tip):
+        h, m = (int(v) for v in self.cfg[key].split(":"))
+        box = Gtk.Box(spacing=2)
+        hs = self.spin(0, 23, 1, h, lambda _: None, tip, True)
+        ms = self.spin(0, 55, 5, m, lambda _: None, tip, True)
+        save = lambda *_: self.set_setting(  # noqa: E731
+            key, f"{int(hs.get_value()):02d}:{int(ms.get_value()):02d}")
+        hs.connect("value-changed", save)
+        ms.connect("value-changed", save)
+        box.pack_start(hs, False, False, 0)
+        box.pack_start(Gtk.Label(label=":"), False, False, 0)
+        box.pack_start(ms, False, False, 0)
+        return box
+
+    def box_when(self):
+        hours_tip = ("Sleeps are only detected, and alarms only ring, between these times. "
+                     "The end can be after midnight.")
+        limit_tip = ("No mouse or keyboard input for this long counts as asleep. "
+                     "Shorter catches you sooner but may ring while you read or watch.")
+        return self.stack(
+            self.line("Watch from", self.hours_picker("watch_from", hours_tip), "to",
+                      self.hours_picker("watch_until", hours_tip), tip=hours_tip),
+            self.line("Asleep after",
+                      self.spin(1, 180, 1, self.cfg["idle_limit_min"],
+                                lambda v: self.set_setting("idle_limit_min", v), limit_tip),
+                      "min without input", tip=limit_tip))
+
+    def box_sound(self):
+        self.sound_combo = Gtk.ComboBoxText()
+        self.sound_combo.connect("changed", self.sound_chosen)
+        self.sound_combo.set_tooltip_text(
+            "Random: a different sound from your folder each time. Take turns: each in "
+            "order. Mix: overlapping chimes. Soundscape: 3–7 sounds, each on its own "
+            "schedule. Or always one file.")
+        choose = Gtk.Button(label="Choose soundscape sounds…")
+        choose.set_tooltip_text("Pick 3–7 sounds for the Soundscape alarm, and listen to them")
+        choose.connect("clicked", lambda *_: (self.close_popovers(), self.choose_soundscape()))
+        vol = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 10, 150, 5)
+        vol.set_value(self.cfg["alarm_volume"])
+        vol.set_size_request(220, -1)
+        vol.set_value_pos(Gtk.PositionType.RIGHT)
+        vol.connect("format-value", lambda _s, v: f"{v:.0f}%")
+        vol.set_tooltip_text("Alarm loudness. Over 100% makes it louder than the sound "
+                             "file itself, which may distort a little.")
+        vol.connect("value-changed", self.volume_changed)
+        buttons = []
+        for label, fn, tip in (
+                ("Test sound", lambda *_: self.play_alarm(), "Plays one alarm sound"),
+                ("Stop sound", lambda *_: self.stop_alarm(), "Stops the test sound"),
+                ("Sounds folder", self.open_sounds_folder,
+                 f"Opens {SOUNDS_DIR}: put your own .ogg, .mp3, .wav or .flac files there")):
+            b = Gtk.Button(label=label)
+            b.set_tooltip_text(tip)
+            b.connect("clicked", fn)
+            buttons.append(b)
+        return self.stack(self.line("Sound", self.sound_combo),
+                          self.line(choose),
+                          self.line("Volume", vol, tip=vol.get_tooltip_text()),
+                          self.line(*buttons))
+
+    def box_screen(self):
         pcombo = Gtk.ComboBoxText()
         pcombo.append("soft", "Soft pulse (standard)")
-        pcombo.append("strong", "Strong pulse: full screen, dim to near-white, blackouts")
+        pcombo.append("strong", "Strong pulse (full screen)")
         pcombo.set_active_id(self.cfg["alarm_pulse"])
         pcombo.connect("changed", self.pulse_chosen)
-        pcombo.set_tooltip_text("Strong pulse fills the screen, swings from nearly black to "
-                                "white and back every 3–6 seconds, and goes black for a moment "
-                                "every 2–6 seconds while bright. Shows the light-sensitivity "
-                                "warning first.")
-        pulse.pack_start(pcombo, False, False, 0)
-        grid.attach(pulse, 0, 2, 7, 1)
-
-        flash = Gtk.Box(spacing=8)
-        flash.pack_start(lab("      Strong pulse flashes:"), False, False, 0)
+        pcombo.set_tooltip_text("Soft: a large panel that slowly changes colour and gently "
+                                "pulses. Strong: fills the screen, swings from nearly black to "
+                                "white every 3–6 s and goes black for a moment every 2–6 s. "
+                                "Shows the light-sensitivity warning first.")
         fcombo = Gtk.ComboBoxText()
         for n, text in ((0, "Always black"), (1, "Every flash in colour"),
-                        (2, "Every 2nd flash in colour"), (3, "Every 3rd flash in colour"),
-                        (4, "Every 4th flash in colour"), (5, "Every 5th flash in colour")):
+                        (2, "Every 2nd in colour"), (3, "Every 3rd in colour"),
+                        (4, "Every 4th in colour"), (5, "Every 5th in colour")):
             fcombo.append(str(n), text)
         fcombo.set_active_id(str(self.cfg["flash_colour_every"]))
         fcombo.connect("changed", lambda c: self.set_setting("flash_colour_every",
                                                              int(c.get_active_id())))
-        flash.pack_start(fcombo, False, False, 0)
+        fcombo.set_tooltip_text("Strong pulse only: the brief blackouts can be a colour "
+                                "instead, every time or every few times.")
         rgba = Gdk.RGBA()
         if not rgba.parse(self.cfg["flash_colour"]):
             rgba.parse(DEFAULTS["flash_colour"])
@@ -2044,56 +2182,56 @@ class SleepWatch(Gtk.Application):
                                  "Saturated red is the riskiest for light sensitivity.")
         cbutton.connect("color-set", lambda b: self.set_setting(
             "flash_colour", b.get_rgba().to_string()))
-        flash.pack_start(cbutton, False, False, 0)
-        flash.set_sensitive(self.cfg["alarm_pulse"] == "strong")
-        self.flash_row = flash
-        grid.attach(flash, 0, 3, 7, 1)
-
-        duck = Gtk.Box(spacing=8)
-        duck.pack_start(check("While the alarm rings, turn other sound (videos, music) down to",
-                              "duck_others"), False, False, 0)
-        duck.pack_start(spin(0, 80, 5, self.cfg["duck_level"],
-                             lambda v: self.set_setting("duck_level", v)), False, False, 0)
-        duck.pack_start(lab("% of its volume, then back afterwards"), False, False, 0)
-        grid.attach(duck, 0, 4, 7, 1)
-        grid.attach(check("Rising alarm: start quietly, and over 8–12 seconds raise the alarm "
-                          "to its volume while other sound falls to its level", "ramp"), 0, 5, 7, 1)
-
-        grid.attach(check("Carry the alarm on past the end time if I was inactive "
-                          "for most of the last hour", "carry_on"), 0, 6, 7, 1)
-
-        shadow = Gtk.CheckButton(label="⚠ Shadow drops: brief full-screen black during "
-                                       "the alarm (read the light-sensitivity warning)",
-                                 active=self.cfg["shadow_drops"])
+        self.flash_row = self.line("Flashes", fcombo, cbutton, tip=fcombo.get_tooltip_text())
+        self.flash_row.set_sensitive(self.cfg["alarm_pulse"] == "strong")
+        shadow = Gtk.CheckButton(label="⚠ Shadow drops", active=self.cfg["shadow_drops"])
+        shadow.set_tooltip_text("Brief full-screen black moments during the alarm. Shows "
+                                "the light-sensitivity warning first.")
         shadow.connect("toggled", self.shadow_toggled)
         self.settings_widgets["shadow_drops"] = shadow
-        grid.attach(shadow, 0, 7, 7, 1)
+        return self.stack(
+            self.check("Show the alarm window", "alarm_window",
+                       "A large window while the alarm rings. Moving the mouse over it, or "
+                       "anywhere, stops the alarm. Off: sound only."),
+            self.line("Light", pcombo, tip=pcombo.get_tooltip_text()),
+            self.flash_row,
+            shadow)
 
-        # video mode
-        grid.attach(Gtk.Separator(), 0, 8, 7, 1)
-        vrow = Gtk.Box(spacing=8)
-        vrow.pack_start(check("Video mode: while a video plays, check on me with orbs after",
-                              "video_mode"), False, False, 0)
-        vrow.pack_start(spin(5, 240, 5, self.cfg["video_avg_min"],
-                             lambda v: self.set_setting("video_avg_min", v)), False, False, 0)
-        vrow.pack_start(lab("min (my usual video length)"), False, False, 0)
-        grid.attach(vrow, 0, 9, 7, 1)
+    def box_others(self):
+        duck_tip = ("While the alarm rings, videos and music are turned down to this share "
+                    "of their own volume, then put back exactly as they were.")
+        return self.stack(
+            self.line(self.check("Turn other sound down to", "duck_others", duck_tip),
+                      self.spin(0, 80, 5, self.cfg["duck_level"],
+                                lambda v: self.set_setting("duck_level", v), duck_tip),
+                      "%", tip=duck_tip),
+            self.check("Rising alarm", "ramp",
+                       "The alarm starts quietly and rises to its volume over 8–12 seconds, "
+                       "while other sound falls to its level."))
 
-        vrow2 = Gtk.Box(spacing=8)
-        learn = check("Learn my usual length", "video_learn")
-        n = len(self.learned_lengths())
-        learn.set_tooltip_text(f"Uses the middle length of your last 20 videos once 5 are "
-                               f"recorded ({n} so far). Until then the number above is used.")
-        vrow2.pack_start(learn, False, False, 0)
-        vrow2.pack_start(lab("    Moving the mouse hides the orb for"), False, False, 0)
-        vrow2.pack_start(spin(1, 60, 1, self.cfg["orb_snooze_min"],
-                              lambda v: self.set_setting("orb_snooze_min", v)), False, False, 0)
-        vrow2.pack_start(lab("min"), False, False, 0)
-        vrow2.pack_start(check("Soft chime with each orb", "orb_chime"), False, False, 12)
-        grid.attach(vrow2, 0, 10, 7, 1)
+    def box_after(self):
+        every_tip = "Time between one check and the next."
+        quiet_tip = ("A check only appears once you've been still this long, so it doesn't "
+                     "interrupt you while you're using the computer.")
+        return self.stack(
+            self.check(f"Check mode: {CHECKS_TOTAL} clicks after the alarm", "check_mode",
+                       f"After the alarm, {CHECKS_TOTAL} small boxes ask you to click a few "
+                       "minutes apart. One left unclicked for 3 minutes rings the alarm again."),
+            self.line("Every", self.spin(1, 30, 1, self.cfg["check_interval_min"],
+                                         lambda v: self.set_setting("check_interval_min", v),
+                                         every_tip), "min", tip=every_tip),
+            self.line("Shown after", self.spin(15, 300, 5, self.cfg["check_quiet_sec"],
+                                               lambda v: self.set_setting("check_quiet_sec", v),
+                                               quiet_tip), "s without input", tip=quiet_tip),
+            self.check("Carry on past the end time", "carry_on",
+                       "Keeps alarms going after the watch hours end if you were inactive "
+                       "for most of the last hour. The alarm window then offers a button to "
+                       "stop until the next evening."))
 
-        vrow3 = Gtk.Box(spacing=8)
-        vrow3.pack_start(lab("Music and podcasts:"), False, False, 0)
+    def box_video(self):
+        avg_tip = ("Your usual video length. Orbs only start once you've been watching this "
+                   "long, then appear every 2 minutes until you move.")
+        snooze_tip = "After you move, the next orb waits this long."
         audio = Gtk.ComboBoxText()
         for key, text in (("ignore", "Use the normal sleep rule"),
                           ("count", "Treat like a video"),
@@ -2101,13 +2239,28 @@ class SleepWatch(Gtk.Application):
             audio.append(key, text)
         audio.set_active_id(self.cfg["audio_mode"])
         audio.connect("changed", lambda c: self.set_setting("audio_mode", c.get_active_id()))
-        vrow3.pack_start(audio, False, False, 0)
-        note = Gtk.Label(xalign=0)
-        note.set_markup("<small>After 3 ignored orbs, the alarm sounds in half the "
-                        "normal time unless you move.</small>")
-        vrow3.pack_start(note, False, False, 12)
-        grid.attach(vrow3, 0, 11, 7, 1)
-        return frame
+        audio.set_tooltip_text("Music and podcasts usually mean you're not watching the "
+                               "screen. Choose whether they pause the sleep rule like videos.")
+        n = len(self.learned_lengths())
+        return self.stack(
+            self.check("Video mode", "video_mode",
+                       "While a video plays, the normal sleep rule pauses and small pulsing "
+                       "orbs check on you instead."),
+            self.line("Orbs after", self.spin(5, 240, 5, self.cfg["video_avg_min"],
+                                              lambda v: self.set_setting("video_avg_min", v),
+                                              avg_tip), "min of watching", tip=avg_tip),
+            self.check("Learn my usual length", "video_learn",
+                       f"Uses the middle length of your last 20 videos once 5 are recorded "
+                       f"({n} so far). Until then the number above is used."),
+            self.line("Orb hides for", self.spin(1, 60, 1, self.cfg["orb_snooze_min"],
+                                                 lambda v: self.set_setting("orb_snooze_min", v),
+                                                 snooze_tip), "min after you move",
+                      tip=snooze_tip),
+            self.check("Soft chime with each orb", "orb_chime",
+                       "A quiet bell with each orb, in case the orb is hidden."),
+            self.line("Music and podcasts", audio, tip=audio.get_tooltip_text()),
+            self.note(f"After {ORBS_BEFORE_COUNTDOWN} ignored orbs, the alarm sounds in half "
+                      "the normal time unless you move."))
 
     def shadow_toggled(self, cb):
         if not cb.get_active():
@@ -2138,6 +2291,7 @@ class SleepWatch(Gtk.Application):
 
     def confirm_shadow_warning(self, button_text):
         """Light-sensitivity warning. Returns True only if explicitly acknowledged."""
+        self.close_popovers()
         dlg = Gtk.Dialog(title="Light sensitivity warning", transient_for=self.window,
                          modal=True)
         dlg.add_button("Cancel", Gtk.ResponseType.CANCEL)
@@ -2183,6 +2337,7 @@ class SleepWatch(Gtk.Application):
             return
         self.cfg["alarm_sound"] = cid
         save_config(self.cfg)
+        self.refresh_tiles()
 
     def choose_soundscape(self, *_):
         """Pick 3-7 sounds from the library and your own folder for Soundscape."""
@@ -2236,15 +2391,18 @@ class SleepWatch(Gtk.Application):
             self.cfg["alarm_sound"] = "soundscape"
             save_config(self.cfg)
             self.fill_sound_combo()
+            self.refresh_tiles()
         dlg.destroy()
 
     def open_sounds_folder(self, *_):
         Gio.AppInfo.launch_default_for_uri(Gst.filename_to_uri(SOUNDS_DIR), None)
 
     # -- graphs
-    def add_graph(self, box, title, kind, height):
+    def add_graph(self, box, title, kind, height, help_text=None):
         label = Gtk.Label(xalign=0)
         label.set_markup(f"<b>{title}</b>")
+        if help_text:
+            label.set_tooltip_text(help_text)
         box.pack_start(label, False, False, 0)
         area = Gtk.DrawingArea()
         area.kind = kind

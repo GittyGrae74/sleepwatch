@@ -1,5 +1,7 @@
 sleepwatch (0.1.0~beta2) unstable; urgency=medium
 
+  * Tidier window: settings in six tiles that open a box of options, with
+    hover help on every tile, option and graph title.
   * Alarm volume setting (10-150%).
   * Turn other apps' sound down while the alarm rings, then restore it.
   * Rising alarm: fade the alarm up and other sound down over 8-12 s.

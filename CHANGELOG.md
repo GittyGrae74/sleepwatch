@@ -8,6 +8,11 @@ man page header and the `<releases>` list in the metainfo file.
 
 Second beta, from the author's own testing.
 
+- **Tidier window**: the graphs stay as they were, but the settings now sit in six
+  tiles (When, Sound, Alarm screen, Other sound, After waking, Video mode). Each
+  shows its current settings in one line and opens a small box of options when
+  clicked. Every tile, option and graph title explains itself when you hover over
+  it. The Alarm switch, Test alarm and Inspect… stay in view.
 - **Alarm volume**: a slider from 10% to 150% for every alarm sound.
 - **Other sound turned down**: while the alarm rings, videos and music drop to 20% of
   their volume (adjustable 0–80%), then go back to exactly where they were. If

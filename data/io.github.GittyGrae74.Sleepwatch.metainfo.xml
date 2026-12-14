@@ -58,7 +58,7 @@
   <releases>
     <release version="0.1.0~beta2" date="2026-12-14" type="development">
       <description>
-        <p>Alarm volume setting, other sound turned down while the alarm rings, wider setting ranges, an Inspect window for any time range, and smoother sound lowering that never stalls the alarm.</p>
+        <p>A tidier window with settings grouped into tiles and hover help, alarm volume setting, other sound turned down while the alarm rings, wider setting ranges, an Inspect window for any time range, and smoother sound lowering that never stalls the alarm.</p>
       </description>
     </release>
     <release version="0.1.0~beta1" date="2026-12-08" type="development">
