@@ -197,9 +197,10 @@ draws the windows off screen; it needs a running desktop.
 - It can't tell sleep apart from simply being away from the computer.
 - Video mode tells video from audio by the playing app: browsers and video players
   count as video, so music played in a browser counts as video too.
-- On GNOME (Wayland) the orb may appear behind a full-screen video; the optional
-  soft chime is there so you still notice it. To see what happens on your desktop,
-  run `sleepwatch --test-orb` and put a video full screen within 20 seconds.
+- The video-mode orb shows on top of full-screen video on the author's GNOME 48
+  desktop (Debian 13, Wayland), but this hasn't been checked on other setups; the
+  optional soft chime is there in case it's hidden. To check yours, run
+  `sleepwatch --test-orb` and put a video full screen within 20 seconds.
 - If your sound is muted or very low, you won't hear the alarm. Use **Test alarm**.
 
 ## License
