@@ -42,9 +42,11 @@ import datetime as dt
 import json
 import math
 import os
+import queue
 import random
 import subprocess
 import sys
+import threading
 import time
 from collections import deque
 
@@ -174,6 +176,9 @@ AUDIO_PLAYERS = ("spotify", "rhythmbox", "audacious", "lollypop", "clementine",
                  "gpodder", "kasts", "podcasts", "shortwave", "gnome-music", "tauon",
                  "deadbeef", "sayonara", "cantata", "goodvibes", "harmonoid")
 CHECK_TIMEOUT_SEC = 180        # unclicked check -> full alarm
+DUCK_SCAN_SEC = 5              # while ringing, look for new sound this often (as well as
+                               # reacting at once to pactl's "new stream" events)
+TEST_ORB_DELAY_SEC = 20        # --test-orb: time to go full screen before the orb shows
 MOTION_GRACE_SEC = 1.5         # ignore pointer events just after the alarm window appears
 
 # Alarm window colours: calm, similar brightness (low contrast), no saturated red.
@@ -317,7 +322,7 @@ def read_spans(path, cutoff):
 
 
 def other_streams():
-    """Sound streams from other apps: [(index, [raw volume per channel], app name)].
+    """Sound streams from other apps: [(index, [raw volume per channel], app name, pid)].
     Uses pactl (PulseAudio or PipeWire); returns [] if it isn't available."""
     try:
         out = subprocess.run(["pactl", "-f", "json", "list", "sink-inputs"],
@@ -334,7 +339,8 @@ def other_streams():
                 continue  # our own alarm sound
             vols = [int(c["value"]) for c in st["volume"].values()]
             if vols:
-                result.append((int(st["index"]), vols, props.get("application.name", "")))
+                result.append((int(st["index"]), vols, props.get("application.name", ""),
+                               str(props.get("application.process.id", ""))))
         except (KeyError, TypeError, ValueError, AttributeError):
             continue
     return result
@@ -342,10 +348,167 @@ def other_streams():
 
 def set_stream_volume(index, vols):
     try:
-        subprocess.run(["pactl", "set-sink-input-volume", str(index)] + [str(int(v)) for v in vols],
+        subprocess.run(["pactl", "set-sink-input-volume", str(index)] + [str(round(v)) for v in vols],
                        capture_output=True, timeout=3)
     except (OSError, subprocess.SubprocessError):
         pass
+
+
+class Ducker:
+    """Turns other apps' sound down while the alarm rings and puts it back after.
+
+    Every pactl call runs on one worker thread, one after another: a slow pactl
+    can't stall the alarm window, and a late volume step can't land after the
+    sound has been put back. While active, `pactl subscribe` reports new streams
+    so they're lowered at once. The original volumes are saved to a file, so they
+    can be put back after a crash."""
+
+    def __init__(self, list_fn=None, set_fn=None, path=None, threaded=True, subscribe=True):
+        self.list_fn = list_fn or other_streams
+        self.set_fn = set_fn or set_stream_volume
+        self.path = path or DUCK_FILE
+        self.lowered = {}      # index -> (original volumes, app name, pid); worker only
+        self.factor = 1.0      # share of their own volume other sound is set to
+        self.active = False
+        self.sub = None        # the `pactl subscribe` process while active
+        self.threaded = threaded
+        self.subscribe = subscribe and threaded
+        self.jobs = queue.Queue()
+        if threaded:
+            threading.Thread(target=self.run, name="sleepwatch-sound", daemon=True).start()
+
+    # -- called from the main thread; never waits
+    def send(self, *job):
+        if self.threaded:
+            self.jobs.put(job)
+        else:
+            self.handle(job)
+
+    def start(self, factor):
+        self.send("start", factor)
+
+    def set_factor(self, factor):
+        self.send("factor", factor)
+
+    def scan(self):
+        self.send("scan")
+
+    def stop(self):
+        self.send("stop")
+
+    def recover(self):
+        self.send("recover")
+
+    def close(self, timeout=5.0):
+        """At shutdown: put the sound back, waiting at most `timeout` seconds."""
+        if not self.threaded:
+            self.handle(("stop",))
+            return
+        done = threading.Event()
+        self.send("stop")
+        self.send("done", done)
+        done.wait(timeout)
+
+    # -- the worker
+    def run(self):
+        while True:
+            job = self.jobs.get()
+            try:
+                self.handle(job)
+            except Exception as e:  # keep the worker alive whatever happens
+                print(f"sleepwatch: sound lowering: {e!r}", file=sys.stderr)
+
+    def handle(self, job):
+        kind = job[0]
+        if kind == "start":
+            self.active, self.factor = True, job[1]
+            self.lower_new()
+            self.watch()
+        elif kind == "factor":
+            if self.active:
+                self.factor = job[1]
+                for index, (vols, _n, _p) in self.lowered.items():
+                    self.set_fn(index, [v * self.factor for v in vols])
+        elif kind == "scan":
+            if self.active:
+                self.lower_new()
+        elif kind == "stop":
+            self.active = False
+            self.unwatch()
+            self.restore()
+        elif kind == "recover":
+            self.load()
+            self.restore()
+        elif kind == "done":
+            job[1].set()
+
+    def lower_new(self):
+        changed = False
+        for index, vols, name, pid in self.list_fn():
+            if index not in self.lowered:
+                self.lowered[index] = (vols, name, pid)
+                self.set_fn(index, [v * self.factor for v in vols])
+                changed = True
+        if changed:
+            self.save()
+
+    def restore(self):
+        if not self.lowered:
+            return
+        live = {index: (name, pid) for index, _v, name, pid in self.list_fn()}
+        for index, (vols, name, pid) in self.lowered.items():
+            now = live.get(index)
+            # the same stream: same index, app and process (an old file has no pid)
+            if now and now[0] == name and (pid is None or now[1] == pid):
+                self.set_fn(index, vols)
+        self.lowered = {}
+        self.save()
+
+    def watch(self):
+        if self.sub or not self.subscribe:
+            return
+        try:
+            self.sub = subprocess.Popen(["pactl", "subscribe"], stdout=subprocess.PIPE,
+                                        stderr=subprocess.DEVNULL, text=True)
+        except OSError:
+            return
+        sub = self.sub
+
+        def read():
+            for line in sub.stdout:
+                if "'new' on sink-input" in line:
+                    self.jobs.put(("scan",))
+        threading.Thread(target=read, name="sleepwatch-pactl", daemon=True).start()
+
+    def unwatch(self):
+        if self.sub:
+            self.sub.terminate()
+            try:
+                self.sub.wait(2)
+            except subprocess.TimeoutExpired:
+                self.sub.kill()
+            self.sub = None
+
+    def save(self):
+        try:
+            if self.lowered:
+                tmp = self.path + ".tmp"
+                with open(tmp, "w") as f:
+                    json.dump({str(i): [v, n, p] for i, (v, n, p) in self.lowered.items()}, f)
+                os.replace(tmp, self.path)
+            elif os.path.exists(self.path):
+                os.remove(self.path)
+        except OSError:
+            pass
+
+    def load(self):
+        try:
+            with open(self.path) as f:
+                saved = json.load(f)
+            self.lowered = {int(i): (list(e[0]), e[1], e[2] if len(e) > 2 else None)
+                            for i, e in saved.items()}
+        except (OSError, ValueError, TypeError, KeyError, IndexError):
+            self.lowered = {}
 
 
 def load_samples():
@@ -529,8 +692,9 @@ class SleepWatch(Gtk.Application):
         self.countdown_start = None  # half-length countdown after ignored orbs
         self.audio_answers = {}      # (player, title) -> True/False from "ask"
         self.asking = None
-        self.media_cache = (0.0, None)
-        self.lowered = {}            # stream index -> (original volumes, app name)
+        self.media_latest = None     # what's playing, from the media thread
+        self.ducker = Ducker()       # other apps' sound, lowered while ringing
+        self.next_scan = 0.0         # next safety-net look for new sound while ringing
         self.ramp_f = 1.0            # share of the way to full alarm / lowest background
         self.drop_no, self.drop_colour, self.drop_start = 0, (0, 0, 0), 0.0
         self.colour_from = self.shadow_until = self.shadow_next = 0.0
@@ -543,7 +707,8 @@ class SleepWatch(Gtk.Application):
         Gst.init(None)
         os.makedirs(SOUNDS_DIR, exist_ok=True)
         self.bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
-        self.restore_lowered_from_file()  # in case we stopped mid-alarm last time
+        self.ducker.recover()  # in case we stopped mid-alarm last time
+        self.start_media_watch()
         write_status(self.state)
         self.build_indicator()
         self.hold()  # keep running with no window open
@@ -553,12 +718,17 @@ class SleepWatch(Gtk.Application):
         GLib.timeout_add(1000, self.fast_tick)  # quick reactions while alarming/checking
 
     def do_shutdown(self):
-        self.restore_others()
+        self.ducker.close()
         self.save_minute()
         Gtk.Application.do_shutdown(self)
 
     def do_command_line(self, cmdline):
-        if "--background" not in cmdline.get_arguments()[1:]:
+        args = cmdline.get_arguments()[1:]
+        if "--test-orb" in args:
+            GLib.timeout_add_seconds(TEST_ORB_DELAY_SEC, self.show_test_orb)
+            cmdline.print_literal(f"An orb will show in {TEST_ORB_DELAY_SEC} seconds: "
+                                  "put a video full screen now.\n")
+        elif "--background" not in args:
             self.show_window()
         return 0
 
@@ -740,12 +910,26 @@ class SleepWatch(Gtk.Application):
         found.sort(key=lambda m: m[0] != "video")  # prefer a video
         return found[0] if found else None
 
+    def start_media_watch(self):
+        """Ask the media players what's playing on a thread of its own, so a player
+        that's slow to answer can't hold up the sleep check or the alarm."""
+        def loop():
+            while True:
+                if self.cfg["video_mode"]:
+                    try:
+                        self.media_latest = self.media_status()
+                    except Exception as e:  # keep polling whatever happens
+                        print(f"sleepwatch: media check: {e!r}", file=sys.stderr)
+                        self.media_latest = None
+                time.sleep(CHECK_EVERY_SEC)
+        threading.Thread(target=loop, name="sleepwatch-media", daemon=True).start()
+
     def check_media(self, now):
         if not self.cfg["video_mode"]:
             if self.video:
                 self.end_video(now)
             return
-        m = self.media_status()
+        m = self.media_latest
         counts = False
         if m:
             kind, player, title = m
@@ -760,10 +944,15 @@ class SleepWatch(Gtk.Application):
                 counts = bool(answer)
         if counts:
             if self.video is None:
-                self.video = {"start": now, "last_seen": now, "title": m[2]}
+                self.video = {"start": now, "last_seen": now, "title": m[2], "clip_start": now}
                 self.orb_next = now + self.video_avg_min() * 60
                 self.orbs_ignored = 0
                 self.orb_snooze_until = 0.0
+            elif m[2] != self.video["title"]:
+                # the next video (autoplay or chosen): the watching session, and the
+                # orb timing, carry on; "learn" records each video on its own
+                self.save_clip(self.video["clip_start"], now)
+                self.video["title"], self.video["clip_start"] = m[2], now
             self.video["last_seen"] = now
         elif self.video and now - self.video["last_seen"] > VIDEO_GONE_SEC:
             self.end_video(now)
@@ -773,9 +962,13 @@ class SleepWatch(Gtk.Application):
         self.close_orb()
         self.orb_cycle = self.countdown_start = None
         self.orbs_ignored = 0
-        if v and v["last_seen"] - v["start"] >= 180:  # remember it for "learn"
+        if v:
+            self.save_clip(v["clip_start"], v["last_seen"])
+
+    def save_clip(self, start, end):
+        if end - start >= 180:  # remember one video's length for "learn"
             with open(VIDEOS_FILE, "a") as f:
-                f.write(f"{v['start']:.0f},{v['last_seen']:.0f}\n")
+                f.write(f"{start:.0f},{end:.0f}\n")
 
     def learned_lengths(self):
         lengths = [(b - a) / 60 for a, b in read_spans(VIDEOS_FILE, 0)]
@@ -839,7 +1032,7 @@ class SleepWatch(Gtk.Application):
         self.orb_next = self.orb_snooze_until
         self.refresh_ui()
 
-    def show_orb(self):
+    def show_orb(self, on_click=None):
         self.close_orb()
         win = Gtk.Window(title="Sleepwatch")
         win.set_decorated(False)
@@ -852,7 +1045,8 @@ class SleepWatch(Gtk.Application):
         area.connect("draw", self.draw_orb)
         win.add(area)
         win.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
-        win.connect("button-press-event", lambda *_: self.orb_answered(time.time()))
+        win.connect("button-press-event",
+                    on_click or (lambda *_: self.orb_answered(time.time())))
         win.connect("delete-event", lambda *_: True)
         win.show_all()
         self.orb_win, self.orb_area = win, area
@@ -863,8 +1057,15 @@ class SleepWatch(Gtk.Application):
             path = lib.get("lib:bike-bell", (None, FALLBACK_SOUND))[1]
             self.play_soft(path, 0.35)
 
+    def show_test_orb(self):
+        """--test-orb: show one orb, to see if it appears over a full-screen video."""
+        self.show_orb(on_click=lambda *_: self.orb_win is win and self.close_orb())
+        win = self.orb_win
+        GLib.timeout_add_seconds(ORB_SHOW_SEC,
+                                 lambda: self.orb_win is win and self.close_orb() and False)
+        return False
+
     def draw_orb(self, area, cr):
-        import math
         w, h = area.get_allocated_width(), area.get_allocated_height()
         cr.set_source_rgb(0.05, 0.06, 0.09)
         cr.paint()
@@ -974,7 +1175,9 @@ class SleepWatch(Gtk.Application):
         self.ringing, self.ring_reason = True, reason
         self.ring_started = time.time()
         self.start_ramp()
-        self.lower_others()
+        if self.cfg["duck_others"]:
+            self.ducker.start(self.others_factor())
+            self.next_scan = time.time() + DUCK_SCAN_SEC
         self.play_alarm()  # loops until the alarm is dismissed
         if self.cfg["alarm_window"]:
             self.show_alarm_window()
@@ -988,24 +1191,9 @@ class SleepWatch(Gtk.Application):
         self.ramp_f = 1.0
         self.stop_alarm()
         self.close_alarm_window()
-        self.restore_others()
+        self.ducker.stop()
 
-    # -- other apps' sound: lowered while the alarm rings, then put back
-    def lower_others(self):
-        """Turn other apps down to duck_level % of their own volume. Called when the
-        alarm starts and every few seconds while it rings, to catch new sounds."""
-        if not self.cfg["duck_others"]:
-            return
-        factor = self.others_factor()
-        changed = False
-        for index, vols, name in other_streams():
-            if index not in self.lowered:
-                self.lowered[index] = (vols, name)
-                set_stream_volume(index, [v * factor for v in vols])
-                changed = True
-        if changed:
-            self.save_lowered()
-
+    # -- other apps' sound: lowered while the alarm rings (see Ducker)
     def others_factor(self):
         """How far other sound is turned down right now (1.0 = not at all)."""
         level = max(0, min(80, self.cfg["duck_level"])) / 100
@@ -1030,9 +1218,7 @@ class SleepWatch(Gtk.Application):
         self.ramp_f = min(1.0, self.ramp_f + 1.0 / (RAMP_STEPS + 1))
         self.apply_alarm_volume()
         if self.cfg["duck_others"]:
-            factor = self.others_factor()
-            for index, (vols, _name) in self.lowered.items():
-                set_stream_volume(index, [v * factor for v in vols])
+            self.ducker.set_factor(self.others_factor())
         if self.ramp_f >= 1.0 - 1e-6:
             self.ramp_f = 1.0
             self.ramp_timer = None
@@ -1045,37 +1231,6 @@ class SleepWatch(Gtk.Application):
             self.player.set_property("volume", gain)
         for p in self.mix_players:
             p.set_property("volume", getattr(p, "sw_base", 1.0) * gain)
-
-    def restore_others(self):
-        if not self.lowered:
-            return
-        live = {index: name for index, _, name in other_streams()}
-        for index, (vols, name) in self.lowered.items():
-            if live.get(index) == name:  # still the same stream
-                set_stream_volume(index, vols)
-        self.lowered = {}
-        self.save_lowered()
-
-    def save_lowered(self):
-        try:
-            if self.lowered:
-                tmp = DUCK_FILE + ".tmp"
-                with open(tmp, "w") as f:
-                    json.dump({str(i): [v, n] for i, (v, n) in self.lowered.items()}, f)
-                os.replace(tmp, DUCK_FILE)
-            elif os.path.exists(DUCK_FILE):
-                os.remove(DUCK_FILE)
-        except OSError:
-            pass
-
-    def restore_lowered_from_file(self):
-        try:
-            with open(DUCK_FILE) as f:
-                saved = json.load(f)
-            self.lowered = {int(i): (list(v), n) for i, (v, n) in saved.items()}
-        except (OSError, ValueError, TypeError):
-            self.lowered = {}
-        self.restore_others()
 
     def dismiss_ringing(self):
         """You moved: stop the alarm and, for a real alarm, start (or restart) the checks."""
@@ -1098,8 +1253,9 @@ class SleepWatch(Gtk.Application):
         now = time.time()
         idle = self.idle_seconds()
         if self.ringing:
-            if int(now) % 3 == 0:
-                self.lower_others()  # catch sounds that started after the alarm
+            if self.cfg["duck_others"] and now >= self.next_scan:
+                self.ducker.scan()  # safety net: pactl also reports new sound at once
+                self.next_scan = now + DUCK_SCAN_SEC
             grace = 3.0 if self.ring_reason == "test" else 0.5  # let a test be seen first
             if idle is not None and idle < now - self.ring_started - grace:  # input since it began
                 self.dismiss_ringing()
@@ -2570,13 +2726,15 @@ class SleepWatch(Gtk.Application):
                 f"{len(sleeps)}" + (f" ({fmt_span(0, slept)})" if sleeps else ""))
 
 
-USAGE = """Usage: sleepwatch [--background | --version | --help]
+USAGE = """Usage: sleepwatch [--background | --test-orb | --version | --help]
 
 Detects when you've fallen asleep at your PC (no mouse/keyboard input for a set
 time during your chosen hours) and wakes you with an alarm. Running it again
 while it's running opens the timeline and settings window.
 
   --background  start without opening the window (used at login)
+  --test-orb    show a video-mode orb in 20 seconds, to check that it appears
+                over a full-screen video (needs Sleepwatch to be running)
   --version     print the version and exit
   --help        print this help and exit
 """

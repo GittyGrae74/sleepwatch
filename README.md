@@ -186,6 +186,10 @@ sudo make install       # and: sudo make uninstall
 ```
 
 `make check` validates the program, desktop file and AppStream metadata.
+`make test` runs the logic tests; they're safe to run while Sleepwatch is running
+(a temporary home folder, and nothing opens, plays or changes volume).
+`make desktop-check` also tries the sound lowering on one silent test stream and
+draws the windows off screen; it needs a running desktop.
 
 ## Limitations
 
@@ -194,7 +198,8 @@ sudo make install       # and: sudo make uninstall
 - Video mode tells video from audio by the playing app: browsers and video players
   count as video, so music played in a browser counts as video too.
 - On GNOME (Wayland) the orb may appear behind a full-screen video; the optional
-  soft chime is there so you still notice it.
+  soft chime is there so you still notice it. To see what happens on your desktop,
+  run `sleepwatch --test-orb` and put a video full screen within 20 seconds.
 - If your sound is muted or very low, you won't hear the alarm. Use **Test alarm**.
 
 ## License

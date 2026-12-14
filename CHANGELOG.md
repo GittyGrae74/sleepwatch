@@ -31,6 +31,18 @@ Second beta, from the author's own testing.
   zoom (scroll wheel, or drag across part of the graph), earlier/later buttons, and
   totals for input, time past the sleep limit, missing data and detected sleeps.
   Drag across any graph in the main window to open it on that part. Also in the tray menu.
+- **Smoother while ringing**: turning other sound down, and asking media players
+  what's playing, now happen in the background, so a slow sound server or a
+  media player that doesn't answer can't stall the alarm window or the sleep check.
+  Sound that starts while the alarm rings is turned down at once, not up to 3 s later.
+  Volumes are put back exactly (no more rounding down by one step), and only to the
+  same app's same stream.
+- **Video mode**: with autoplay, each video's length is now learned on its own
+  (it used to learn the whole run of videos as one); the orbs still count from when
+  you started watching.
+- `sleepwatch --test-orb` shows an orb after 20 seconds, to check it appears over a
+  full-screen video.
+- Tests: `make test` (logic, safe on your own desktop) and `make desktop-check`.
 - "Open sounds folder" is now "Sounds folder", so the window fits 1366-pixel screens.
 - Needs `pactl` (package `pulseaudio-utils`) for the sound lowering.
 

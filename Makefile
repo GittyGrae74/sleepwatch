@@ -37,6 +37,12 @@ uninstall:
 sounds:
 	python3 tools/make-sounds.py
 
+test:
+	python3 -I -m unittest discover -s tests
+
+desktop-check:
+	python3 -I tests/desktop_check.py
+
 check:
 	python3 -m py_compile src/sleepwatch && rm -rf src/__pycache__
 	desktop-file-validate data/$(APP_ID).desktop
@@ -45,4 +51,4 @@ check:
 clean:
 	rm -rf build dist sleepwatch.service.tmp src/__pycache__
 
-.PHONY: all install uninstall sounds check clean
+.PHONY: all install uninstall sounds test desktop-check check clean

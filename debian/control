@@ -36,7 +36,9 @@ Description: wakes you if you fall asleep at your computer
  Features include an optional check mode (three click-to-confirm checks
  after waking), your own alarm sounds or a "soundscape" of 3-7 built-in
  sounds (buzzers, drums, animals, ...) each on its own random schedule,
- week/36-hour/30-minute activity graphs, a tray icon, and an optional
+ week/36-hour/30-minute activity graphs, a tray icon, a video mode that
+ checks on you with small pulsing orbs during long videos, an adjustable
+ alarm volume that turns other apps' sound down while it rings, and an optional
  full-screen "shadow drops" effect that is off by default and gated behind
  a light-sensitivity warning.
  .

@@ -10,6 +10,11 @@ sleepwatch (0.1.0~beta2) unstable; urgency=medium
     colour swells in and out over 1.3-3 s.
   * Wider ranges for the sleep limit, check mode, video length and orb pause.
   * Inspect window for any time range; drag across a graph to open it.
+  * Lower and restore other sound on a background thread, reacting at once
+    to new streams (pactl subscribe); poll media players on a thread too.
+  * Video mode: learn each autoplayed video's length separately.
+  * New --test-orb option to check the orb over full-screen video.
+  * Add unit tests (make test) and a desktop check (make desktop-check).
   * Depend on pulseaudio-utils (pactl) for the sound lowering.
 
  -- G.Nicholls <42694741+GittyGrae74@users.noreply.github.com>  Mon, 14 Dec 2026 22:30:00 +1100
