@@ -32,7 +32,7 @@ both versions use the same files.
     rm ~/.config/systemd/user/sleepwatch.service ~/.local/bin/sleepwatch.py \
        ~/.local/share/applications/local.sleepwatch.desktop
     systemctl --user daemon-reload
-    sudo apt install ./dist/sleepwatch_0.1.0~beta1_all.deb
+    sudo apt install ./dist/sleepwatch_0.1.0~beta2_all.deb
     systemctl --user enable --now sleepwatch.service
 
 ## 3. Licence compliance (GPL-3.0-or-later): already done
