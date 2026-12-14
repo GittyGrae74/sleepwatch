@@ -21,6 +21,7 @@ Depends: ${misc:Depends},
          gir1.2-gst-plugins-base-1.0,
          gstreamer1.0-plugins-base,
          gstreamer1.0-plugins-good,
+         pulseaudio-utils,
          sound-theme-freedesktop
 Recommends: gnome-shell,
             gir1.2-ayatanaappindicator3-0.1,

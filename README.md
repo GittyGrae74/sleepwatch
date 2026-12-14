@@ -46,29 +46,41 @@ over the beta without losing anything.
 - **Alarm** with your own sounds (random, take turns, or one chosen file), looping
   with a random 0.3–3 s pause so it's harder to tune out. Falls back to the
   built-in alarm sound if a file won't play.
+- **Volume**: set the alarm from 10% to 150%. While it rings, other sound (videos,
+  music) is turned down to 20% (adjustable), then put back afterwards. By default
+  the alarm starts quietly and rises over 8–12 seconds as the other sound fades.
 - **Mix**: random sounds from your folder chime at random moments, overlapping,
   each at its own volume and stereo position.
 - **Soundscape**: pick 3–7 sounds from the 20 built-in ones (buzzers, drums,
   cymbals, gong, siren, cat, dog, rooster, cow, a child laughing, …) or your own,
   and each repeats on its own random schedule alongside the others.
 - **Alarm window**: a large panel that slowly changes colour and pulses in
-  brightness. Moving the mouse stops the alarm.
+  brightness. Moving the mouse stops the alarm. Choose a **soft pulse** (standard)
+  or a **strong pulse** that fills the whole screen, swings slowly from nearly black
+  to white (resting a moment at each end) to light up the room, and blacks out for a
+  moment every 2–6 seconds at its brightest. Any of those flashes (every one, or
+  every 2nd–5th) can be a bright colour you pick instead of black: the screen fades
+  to black over a second, the colour swells up out of the black, holds and fades
+  (1.3–3 seconds), then the alarm screen snaps back. The strong pulse
+  asks you to accept the light-sensitivity warning first.
 - **Active hours**: alarms only between the times you set (e.g. 22:00–10:00).
 - **Carry-on** (optional): if you were inactive for most of the last hour before
   the end time, the alarm keeps going; it can be stopped until the next period.
 - **Check mode** (optional): after you wake, three click-to-confirm checks a few
-  minutes apart (3–7 min), each only after a short quiet spell. A missed check
+  minutes apart (1–30 min), each only after a short quiet spell. A missed check
   sounds the alarm again; the third suggests rest may be due. No snooze.
 - **Video mode**: while a video plays (browser, VLC, mpv, …) the normal sleep rule
   pauses. Once you've watched longer than your usual video length (set by hand,
   or learned from what you watch), a softly pulsing orb appears every 2 minutes;
-  moving the mouse hides it for 3–12 minutes. After 3 ignored orbs, the alarm
+  moving the mouse hides it for 1–60 minutes. After 3 ignored orbs, the alarm
   sounds in half the normal time unless you move. Music and podcasts can use the
   normal rule, count like video, or ask each time.
 - **Shadow drops** (optional, **off by default**): brief full-screen black drops
   during the alarm. See the warning below.
 - **Graphs**: past week (scrollable back 4 weeks), past 36 hours and past
   30 minutes, coloured from awake green to asleep navy. Blank means no data.
+- **Inspect**: open any time range from the last 90 days in its own window, zoom in
+  down to single minutes, and see totals for it. Drag across any graph to open it.
 - **Tray icon** with status and quick toggles.
 - **Warnings** if it can't read input, or wasn't running while you were logged in.
 
@@ -106,6 +118,14 @@ guidelines warn about, but **sudden changes in light can trigger seizures in
 people with photosensitive epilepsy**. Shadow drops are off by default and can
 only be turned on after acknowledging a warning. Don't use them if you, or anyone
 who may see your screen, is sensitive to flashing or flickering light.
+
+The optional **strong pulse** makes the whole screen swing from nearly black to
+white and back every 3–6 seconds, and go black for a third of a second every 2–6
+seconds, always from its brightest point. That's still well under the 3-per-second
+rate, but these are large, sudden changes in light. If you choose colour flashes,
+avoid saturated red: red flashes are the most likely to trigger seizures. It's off
+by default, can only be turned on after accepting the same warning, and the same
+advice applies.
 
 ## Requirements
 

@@ -35,11 +35,12 @@ Run:  sleepwatch               start (or, if running, open the timeline window)
       sleepwatch --background  start without opening the window (for login)
       sleepwatch --version     print the version
 """
-__version__ = "0.1.0~beta1"
+__version__ = "0.1.0~beta2"
 APP_ID = "io.github.GittyGrae74.Sleepwatch"  # reverse-DNS id; matches the .desktop file name
 
 import datetime as dt
 import json
+import math
 import os
 import random
 import subprocess
@@ -75,6 +76,7 @@ SLEEPS_FILE = os.path.join(DATA_DIR, "sleeps.csv")      # start_epoch,end_epoch
 GAPS_FILE = os.path.join(DATA_DIR, "gaps.csv")          # logged in but not recording
 SAMPLES_FILE = os.path.join(DATA_DIR, "samples.log")    # time,had_input (last hour)
 VIDEOS_FILE = os.path.join(DATA_DIR, "videos.csv")      # start,end of each video watched
+DUCK_FILE = os.path.join(DATA_DIR, "lowered.json")      # other apps' volumes while lowered
 FALLBACK_SOUND = "/usr/share/sounds/freedesktop/stereo/alarm-clock-elapsed.oga"
 SOUND_EXTS = (".ogg", ".oga", ".opus", ".wav", ".mp3", ".flac", ".m4a")
 # Built-in sound library (buzzers, drums, animals, ...): first folder that exists
@@ -86,24 +88,32 @@ LIBRARY_DIRS = [
 ]
 
 DEFAULTS = {
-    "idle_limit_min": 15,      # minutes with no input = likely asleep
+    "idle_limit_min": 15,      # minutes with no input = likely asleep (1-180)
     "watch_from": "22:00",     # active hours: sleeps are detected and alarms
     "watch_until": "10:00",    # happen only between these times
     "alarm_enabled": True,
+    "alarm_volume": 100,       # % for every alarm sound (10-150; over 100 amplifies)
+    "duck_others": True,       # lower other apps' sound while the alarm rings
+    "duck_level": 20,          # ... to this % of their own volume (0-80)
+    "ramp": True,              # alarm rises and other sound falls over 8-12 s
     "alarm_sound": "random",   # "random", "rotate", "mix", "soundscape", or a file name
     "soundscape": ["lib:buzzer-game-show", "lib:drum-kick", "lib:cymbal-crash",
                    "lib:animal-rooster", "lib:animal-dog"],  # "lib:<name>" or "user:<file>"
     "rotate_index": 0,
     "alarm_window": True,      # big slow-fading window while the alarm sounds
+    "alarm_pulse": "soft",     # "soft" (gentle brightness pulse) or "strong" (dark to near-white)
+    "flash_colour_every": 0,   # strong pulse: every Nth blackout is a colour flash (0 = never)
+    "flash_colour": "rgb(255,212,0)",  # ... in this colour (bright yellow)
     "check_mode": True,        # after an alarm, 3 click-to-dismiss checks
-    "check_interval_min": 3,   # minutes between checks (3-7)
-    "check_quiet_sec": 60,     # a check only appears after this long without input (45-90)
+    "check_interval_min": 3,   # minutes between checks (1-30)
+    "check_quiet_sec": 60,     # a check only appears after this long without input (15-300)
     "carry_on": False,         # keep alarms going past the end time if the last hour was inactive
     "shadow_drops": False,     # brief full-screen black drops during the alarm (needs warning OK)
+    "light_warning_ok": False,  # light-sensitivity warning accepted (shadow drops / strong pulse)
     "video_mode": True,        # while a video plays, check with orbs instead of the sleep rule
-    "video_avg_min": 25,       # your usual video length: orbs start after this much watching
+    "video_avg_min": 25,       # your usual video length: orbs start after this much watching (5-240)
     "video_learn": False,      # learn the usual length from the videos you watch
-    "orb_snooze_min": 10,      # moving the mouse sends the orb away for this long (3-12)
+    "orb_snooze_min": 10,      # moving the mouse sends the orb away for this long (1-60)
     "orb_chime": True,         # soft chime with each orb, in case it's hidden behind full screen
     "audio_mode": "ignore",    # music/podcasts: "ignore", "count" (like video) or "ask"
 }
@@ -142,6 +152,10 @@ SCAPE_PACE = (2.0, 9.0)        # each sound's average seconds between plays
 SCAPE_JITTER = (0.6, 1.5)      # each gap = pace x a random factor in this range
 SCAPE_MAX_AT_ONCE = 6          # cap on sounds playing together
 CHECKS_TOTAL = 3
+# Rising alarm: the alarm starts at 10% of its volume and rises in 10% steps while
+# other sound falls by the same share, over a random 8-12 s.
+RAMP_SEC = (8.0, 12.0)
+RAMP_STEPS = 9                 # 10% -> 100%
 # Video mode: while a video plays the normal sleep rule pauses. Once you've watched
 # longer than your usual video length, an orb pulses up every 2 minutes (if you've
 # been still for a bit). Moving the mouse sends it away for the snooze time. After
@@ -180,6 +194,14 @@ ALARM_TEXT = "#141a2b"
 BRIGHT_CYCLE = (1.2, 3.5)
 DARK_LEVEL = (0.65, 0.80)      # brightness multipliers for the dark and bright ends
 BRIGHT_LEVEL = (1.05, 1.25)
+# Strong pulse (optional): much bigger swings, so the bright end lights up the room.
+# Dark end = the colour at 22-32% brightness; bright end = the colour washed 70-90%
+# of the way to white. Each cycle 3-6 s, resting at each end: far below 3 a second.
+STRONG_CYCLE = (3.0, 6.0)      # one full dark -> bright -> dark cycle, with rests
+STRONG_DARK = (0.06, 0.12)     # nearly black
+STRONG_WHITE = (0.85, 1.00)    # nearly or fully white
+STRONG_MOVE, STRONG_REST = 0.30, 0.20  # shares of a cycle: each fade, each rest
+TEXT_CARD = (0.93, 0.94, 0.96, 0.88)  # pale card behind the words in strong mode
 
 # Shadow drops: like someone's shadow passing over a napper. The whole screen goes
 # black for 1/3 s at random 3-12 s intervals, and every 4th drop is skipped so it
@@ -189,13 +211,27 @@ BRIGHT_LEVEL = (1.05, 1.25)
 SHADOW_SEC = 1 / 3
 SHADOW_GAP = (3.0, 12.0)
 SHADOW_SKIP_EVERY = 4
+# Strong pulse blackouts: more often than shadow drops, and only while the screen is
+# bright (washed at least ~45% of the way to white), so each one is a clear change.
+STRONG_DROP_GAP = (2.0, 6.0)
+STRONG_DROP_LEVEL = 1.45
+# Colour flashes are gentler than blackouts: 4-9 times as long, with a smooth
+# rise, a long hold, and a fall at 0.75 times the rise's speed (so it takes 1/0.75
+# as long). Shares of the flash: rise 18%, hold 58%, fall 24%.
+COLOUR_FLASH_TIMES = (4.0, 9.0)    # x the blackout length (1/3 s): 1.33-3 s
+COLOUR_RISE = 0.18
+COLOUR_FALL = COLOUR_RISE / 0.75   # = 0.24
+COLOUR_LEAD = 1.0                  # s: everything fades to black first, then the colour
 SHADOW_WARNING = (
-    "Shadow drops make the whole screen go black for a third of a second, at random "
-    "every 3–12 seconds, while the alarm is ringing.\n\n"
+    "Shadow drops and the strong pulse make the whole screen go black for a third of a "
+    "second while the alarm is ringing: shadow drops at random every 3–12 seconds, the "
+    "strong pulse every 2–6 seconds, timed for its brightest moments. The strong pulse "
+    "can also flash a bright colour you choose instead of black.\n\n"
     "Sudden changes in light can trigger seizures in people with photosensitive "
     "epilepsy, and can cause headaches, migraine or discomfort in others. These drops "
     "are far slower than the 3-per-second rate safety guidelines warn about, but no "
-    "flashing or light-changing effect can be guaranteed safe for everyone.\n\n"
+    "flashing or light-changing effect can be guaranteed safe for everyone. Saturated "
+    "red flashes are the most likely to cause problems.\n\n"
     "Don't turn this on if you, or anyone who may see this screen, has epilepsy or is "
     "sensitive to flashing or flickering light.")
 
@@ -280,6 +316,38 @@ def read_spans(path, cutoff):
     return spans
 
 
+def other_streams():
+    """Sound streams from other apps: [(index, [raw volume per channel], app name)].
+    Uses pactl (PulseAudio or PipeWire); returns [] if it isn't available."""
+    try:
+        out = subprocess.run(["pactl", "-f", "json", "list", "sink-inputs"],
+                             capture_output=True, text=True, timeout=3).stdout
+        streams = json.loads(out or "[]")
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return []
+    mine = str(os.getpid())
+    result = []
+    for st in streams:
+        try:
+            props = st.get("properties", {})
+            if str(props.get("application.process.id", "")) == mine:
+                continue  # our own alarm sound
+            vols = [int(c["value"]) for c in st["volume"].values()]
+            if vols:
+                result.append((int(st["index"]), vols, props.get("application.name", "")))
+        except (KeyError, TypeError, ValueError, AttributeError):
+            continue
+    return result
+
+
+def set_stream_volume(index, vols):
+    try:
+        subprocess.run(["pactl", "set-sink-input-volume", str(index)] + [str(int(v)) for v in vols],
+                       capture_output=True, timeout=3)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
 def load_samples():
     """Recent 10-second checks (time, had_input) for the 30-minute graph; prunes the file."""
     cutoff = time.time() - 3600
@@ -351,7 +419,22 @@ def parse_hhmm(s):
 
 def fmt_span(a, b):
     mins = int((b - a) // 60)
+    if mins >= 2 * 1440:
+        return f"{mins // 1440}d {mins % 1440 // 60}h"
     return f"{mins // 60}h {mins % 60:02d}m"
+
+
+TICK_STEPS = (60, 300, 600, 900, 1800, 3600, 7200, 10800, 21600, 43200, 86400)
+
+
+def auto_ticks(span, width):
+    """(tick step, time-label step or None, label format) for an inspect graph
+    `span` seconds wide drawn `width` pixels wide."""
+    step = next((s for s in TICK_STEPS if span / s <= max(8, width / 14)), 86400)
+    label = next((s for s in TICK_STEPS if s >= step and span / s <= width / 75), None)
+    if label is not None and label >= 86400:
+        label = None  # whole days: the day names show those
+    return step, label, "%H:%M"
 
 
 def gradient_colour(d):
@@ -398,6 +481,9 @@ class SleepWatch(Gtk.Application):
         super().__init__(application_id=APP_ID,
                          flags=Gio.ApplicationFlags.HANDLES_COMMAND_LINE)
         self.cfg = load_config()
+        if self.cfg["shadow_drops"] and not self.cfg["light_warning_ok"]:
+            self.cfg["light_warning_ok"] = True  # accepted earlier, for shadow drops
+            save_config(self.cfg)
         self.activity, self.sleeps, self.gaps = load_history()
         self.cur_failed = 0
         self.fail_streak = 0
@@ -444,6 +530,12 @@ class SleepWatch(Gtk.Application):
         self.audio_answers = {}      # (player, title) -> True/False from "ask"
         self.asking = None
         self.media_cache = (0.0, None)
+        self.lowered = {}            # stream index -> (original volumes, app name)
+        self.ramp_f = 1.0            # share of the way to full alarm / lowest background
+        self.drop_no, self.drop_colour, self.drop_start = 0, (0, 0, 0), 0.0
+        self.colour_from = self.shadow_until = self.shadow_next = 0.0
+        self.ramp_timer = None
+        self.inspect_windows = []
 
     # -- startup / command line
     def do_startup(self):
@@ -451,6 +543,7 @@ class SleepWatch(Gtk.Application):
         Gst.init(None)
         os.makedirs(SOUNDS_DIR, exist_ok=True)
         self.bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+        self.restore_lowered_from_file()  # in case we stopped mid-alarm last time
         write_status(self.state)
         self.build_indicator()
         self.hold()  # keep running with no window open
@@ -460,6 +553,7 @@ class SleepWatch(Gtk.Application):
         GLib.timeout_add(1000, self.fast_tick)  # quick reactions while alarming/checking
 
     def do_shutdown(self):
+        self.restore_others()
         self.save_minute()
         Gtk.Application.do_shutdown(self)
 
@@ -879,6 +973,8 @@ class SleepWatch(Gtk.Application):
         self.check_no = 0
         self.ringing, self.ring_reason = True, reason
         self.ring_started = time.time()
+        self.start_ramp()
+        self.lower_others()
         self.play_alarm()  # loops until the alarm is dismissed
         if self.cfg["alarm_window"]:
             self.show_alarm_window()
@@ -886,8 +982,100 @@ class SleepWatch(Gtk.Application):
 
     def stop_ringing(self):
         self.ringing = False
+        if self.ramp_timer:
+            GLib.source_remove(self.ramp_timer)
+            self.ramp_timer = None
+        self.ramp_f = 1.0
         self.stop_alarm()
         self.close_alarm_window()
+        self.restore_others()
+
+    # -- other apps' sound: lowered while the alarm rings, then put back
+    def lower_others(self):
+        """Turn other apps down to duck_level % of their own volume. Called when the
+        alarm starts and every few seconds while it rings, to catch new sounds."""
+        if not self.cfg["duck_others"]:
+            return
+        factor = self.others_factor()
+        changed = False
+        for index, vols, name in other_streams():
+            if index not in self.lowered:
+                self.lowered[index] = (vols, name)
+                set_stream_volume(index, [v * factor for v in vols])
+                changed = True
+        if changed:
+            self.save_lowered()
+
+    def others_factor(self):
+        """How far other sound is turned down right now (1.0 = not at all)."""
+        level = max(0, min(80, self.cfg["duck_level"])) / 100
+        return 1.0 - (1.0 - level) * self.ramp_f
+
+    # -- rising alarm
+    def start_ramp(self):
+        if self.ramp_timer:
+            GLib.source_remove(self.ramp_timer)
+            self.ramp_timer = None
+        if not self.cfg["ramp"]:
+            self.ramp_f = 1.0
+            return
+        self.ramp_f = 1.0 / (RAMP_STEPS + 1)
+        step_ms = int(random.uniform(*RAMP_SEC) / RAMP_STEPS * 1000)
+        self.ramp_timer = GLib.timeout_add(step_ms, self.ramp_step)
+
+    def ramp_step(self):
+        if not self.ringing:
+            self.ramp_timer = None
+            return False
+        self.ramp_f = min(1.0, self.ramp_f + 1.0 / (RAMP_STEPS + 1))
+        self.apply_alarm_volume()
+        if self.cfg["duck_others"]:
+            factor = self.others_factor()
+            for index, (vols, _name) in self.lowered.items():
+                set_stream_volume(index, [v * factor for v in vols])
+        if self.ramp_f >= 1.0 - 1e-6:
+            self.ramp_f = 1.0
+            self.ramp_timer = None
+            return False
+        return True
+
+    def apply_alarm_volume(self):
+        gain = self.alarm_gain()
+        if self.player:
+            self.player.set_property("volume", gain)
+        for p in self.mix_players:
+            p.set_property("volume", getattr(p, "sw_base", 1.0) * gain)
+
+    def restore_others(self):
+        if not self.lowered:
+            return
+        live = {index: name for index, _, name in other_streams()}
+        for index, (vols, name) in self.lowered.items():
+            if live.get(index) == name:  # still the same stream
+                set_stream_volume(index, vols)
+        self.lowered = {}
+        self.save_lowered()
+
+    def save_lowered(self):
+        try:
+            if self.lowered:
+                tmp = DUCK_FILE + ".tmp"
+                with open(tmp, "w") as f:
+                    json.dump({str(i): [v, n] for i, (v, n) in self.lowered.items()}, f)
+                os.replace(tmp, DUCK_FILE)
+            elif os.path.exists(DUCK_FILE):
+                os.remove(DUCK_FILE)
+        except OSError:
+            pass
+
+    def restore_lowered_from_file(self):
+        try:
+            with open(DUCK_FILE) as f:
+                saved = json.load(f)
+            self.lowered = {int(i): (list(v), n) for i, (v, n) in saved.items()}
+        except (OSError, ValueError, TypeError):
+            self.lowered = {}
+        self.restore_others()
 
     def dismiss_ringing(self):
         """You moved: stop the alarm and, for a real alarm, start (or restart) the checks."""
@@ -910,6 +1098,8 @@ class SleepWatch(Gtk.Application):
         now = time.time()
         idle = self.idle_seconds()
         if self.ringing:
+            if int(now) % 3 == 0:
+                self.lower_others()  # catch sounds that started after the alarm
             grace = 3.0 if self.ring_reason == "test" else 0.5  # let a test be seen first
             if idle is not None and idle < now - self.ring_started - grace:  # input since it began
                 self.dismiss_ringing()
@@ -973,6 +1163,7 @@ class SleepWatch(Gtk.Application):
             b.connect("clicked", self.cancel_until_next_period)
             box.pack_start(b, False, False, 12)
         overlay.add_overlay(box)
+        self.strong = self.cfg.get("alarm_pulse") == "strong"
         c = random.choice(ALARM_COLOURS)
         self.fade = {"from": c, "to": c, "start": time.time(), "dur": 0.1}
         self.bright = {"from": 1.0, "to": 1.0, "start": time.time(), "dur": 0.1}
@@ -986,16 +1177,23 @@ class SleepWatch(Gtk.Application):
         win.set_decorated(False)
         win.set_keep_above(True)
         win.set_urgency_hint(True)
-        self.shadow_on = self.cfg["shadow_drops"]
+        strong = self.cfg.get("alarm_pulse") == "strong"
+        self.strong_drops = strong and self.light_warning_ok()
+        self.shadow_on = self.cfg["shadow_drops"] or self.strong_drops
         if self.shadow_on:
             # one full-screen window: black all round, the 3/4 panel painted in the
-            # middle, and the whole screen black for each shadow drop
+            # middle (the whole screen for the strong pulse), and the whole screen
+            # black for each drop
             win.set_app_paintable(True)
             win.connect("draw", self.draw_shadow_window)
             win.fullscreen()
             self.shadow_count = 0
             self.shadow_until = 0.0
-            self.shadow_next = time.time() + random.uniform(*SHADOW_GAP)
+            self.drop_no = 0
+            self.drop_colour = (0, 0, 0)
+            self.shadow_next = time.time() + random.uniform(*self.drop_gap())
+        elif strong:
+            win.fullscreen()  # strong pulse: the whole screen lights up
         else:
             win.set_default_size(int(w * 0.75), int(h * 0.75))
             win.set_position(Gtk.WindowPosition.CENTER)
@@ -1009,7 +1207,8 @@ class SleepWatch(Gtk.Application):
         win.show_all()
         win.present()
         self.alarm_win = win
-        self.fade_timer = GLib.timeout_add(50, self.fade_step)
+        # redraw faster when strong-pulse flashes are on, so their fades are smooth
+        self.fade_timer = GLib.timeout_add(25 if self.strong_drops else 50, self.fade_step)
 
     def close_alarm_window(self):
         if self.alarm_win:
@@ -1019,15 +1218,54 @@ class SleepWatch(Gtk.Application):
 
     @staticmethod
     def ease(f):
+        if f["dur"] <= 0:
+            return 1.0  # a zero-length step is already finished
         t = min(1.0, (time.time() - f["start"]) / f["dur"])
         return t * t * (3 - 2 * t)  # smooth ease in/out
 
+    def bright_level(self):
+        b = self.bright
+        return b["from"] + (b["to"] - b["from"]) * self.ease(b)
+
     def fade_colour(self):
-        """Current panel colour: the colour fade times the separate brightness fade."""
-        f, b = self.fade, self.bright
-        t, u = self.ease(f), self.ease(b)
-        level = b["from"] + (b["to"] - b["from"]) * u
-        return tuple(min(1.0, (x + (y - x) * t) * level) for x, y in zip(f["from"], f["to"]))
+        """Current panel colour: the colour fade times the separate brightness fade.
+        In strong mode a level above 1 washes the colour toward white instead."""
+        f = self.fade
+        t = self.ease(f)
+        level = self.bright_level()
+        base = [x + (y - x) * t for x, y in zip(f["from"], f["to"])]
+        if getattr(self, "strong", False) and level > 1.0:
+            w = min(1.0, level - 1.0)
+            return tuple(c + (1.0 - c) * w for c in base)
+        return tuple(min(1.0, c * level) for c in base)
+
+    def pulse_ranges(self):
+        """(cycle seconds, dark levels, bright levels) for the current pulse mode."""
+        if getattr(self, "strong", False):
+            return STRONG_CYCLE, STRONG_DARK, tuple(1.0 + w for w in STRONG_WHITE)
+        return BRIGHT_CYCLE, DARK_LEVEL, BRIGHT_LEVEL
+
+    def draw_text_card(self, widget, cr):
+        """Strong mode: a steady pale card behind the words, so they stay readable.
+        `widget` is the one being drawn; the card goes where the words are on it."""
+        if not getattr(self, "strong", False):
+            return
+        box = self.alarm_text_box
+        pos = box.translate_coordinates(widget, 0, 0)
+        if not pos:
+            return
+        pad = 36
+        x, y = pos[0] - pad, pos[1] - pad
+        w, h = box.get_allocated_width() + 2 * pad, box.get_allocated_height() + 2 * pad
+        r = 24
+        cr.new_sub_path()
+        cr.arc(x + w - r, y + r, r, -math.pi / 2, 0)
+        cr.arc(x + w - r, y + h - r, r, 0, math.pi / 2)
+        cr.arc(x + r, y + h - r, r, math.pi / 2, math.pi)
+        cr.arc(x + r, y + r, r, math.pi, 3 * math.pi / 2)
+        cr.close_path()
+        cr.set_source_rgba(*TEXT_CARD)
+        cr.fill()
 
     def fade_step(self):
         f = self.fade
@@ -1037,13 +1275,27 @@ class SleepWatch(Gtk.Application):
                          "dur": random.uniform(3.0, 6.0)}
         b = self.bright
         if time.time() - b["start"] >= b["dur"]:  # own timing, not in step with colour
-            if b.get("rising"):  # bright end reached: fall to dark, same cycle
-                self.bright = {"from": b["to"], "to": random.uniform(*DARK_LEVEL),
-                               "start": time.time(), "dur": b["dur"], "rising": False}
+            cycle, dark, bright = self.pulse_ranges()
+            now, phase = time.time(), b.get("phase", "fall")
+            strong = getattr(self, "strong", False)
+            if strong and phase == "rise":        # rest at the bright end
+                self.bright = {"from": b["to"], "to": b["to"], "start": now,
+                               "dur": b.get("cycle", 0) * STRONG_REST, "phase": "rest_bright",
+                               "cycle": b.get("cycle", 0), "rising": True}
+            elif phase in ("rise", "rest_bright"):  # fall to dark, same cycle
+                dur = b.get("cycle", 0) * STRONG_MOVE if strong else b["dur"]
+                self.bright = {"from": b["to"], "to": random.uniform(*dark), "start": now,
+                               "dur": dur, "phase": "fall", "cycle": b.get("cycle", 0),
+                               "rising": False}
+            elif strong and phase == "fall":      # rest at the dark end
+                self.bright = {"from": b["to"], "to": b["to"], "start": now,
+                               "dur": b.get("cycle", 0) * STRONG_REST, "phase": "rest_dark",
+                               "cycle": b.get("cycle", 0), "rising": False}
             else:                # dark end reached: start a new cycle at a new pace
-                half = random.uniform(*BRIGHT_CYCLE) / 2
-                self.bright = {"from": b["to"], "to": random.uniform(*BRIGHT_LEVEL),
-                               "start": time.time(), "dur": half, "rising": True}
+                total = random.uniform(*cycle)
+                dur = total * STRONG_MOVE if strong else total / 2
+                self.bright = {"from": b["to"], "to": random.uniform(*bright), "start": now,
+                               "dur": dur, "phase": "rise", "cycle": total, "rising": True}
         if self.shadow_on:
             self.shadow_step()
             self.alarm_win.queue_draw()
@@ -1051,35 +1303,108 @@ class SleepWatch(Gtk.Application):
             self.fade_area.queue_draw()
         return True
 
+    def flash_colour_for(self, n):
+        """Black, or the chosen colour for every Nth strong-pulse flash."""
+        every = int(self.cfg.get("flash_colour_every", 0))
+        if every > 0 and n % every == 0:
+            rgba = Gdk.RGBA()
+            if rgba.parse(self.cfg.get("flash_colour", "")):
+                return (rgba.red, rgba.green, rgba.blue)
+        return (0, 0, 0)
+
+    def drop_gap(self):
+        return STRONG_DROP_GAP if getattr(self, "strong_drops", False) else SHADOW_GAP
+
     def shadow_step(self):
-        """Schedule drops: 1/3 s black at random 8-12 s gaps, every 4th one skipped."""
+        """Schedule drops: 1/3 s of black. Shadow drops come at random 3-12 s gaps
+        with every 4th skipped; strong-pulse drops every 2-6 s, each one held back
+        until the screen is bright so the change to black is a big one."""
         now = time.time()
         if now >= self.shadow_next:
-            self.shadow_count += 1
-            if self.shadow_count % SHADOW_SKIP_EVERY != 0:
-                self.shadow_until = now + SHADOW_SEC
-            self.shadow_next = now + random.uniform(*SHADOW_GAP)
+            if getattr(self, "strong_drops", False):
+                if self.bright_level() >= STRONG_DROP_LEVEL:
+                    self.drop_no += 1
+                    self.drop_colour = self.flash_colour_for(self.drop_no)
+                    length = SHADOW_SEC
+                    self.drop_start = self.colour_from = now
+                    if self.drop_colour != (0, 0, 0):  # colour: fade to black, then swell
+                        length = SHADOW_SEC * random.uniform(*COLOUR_FLASH_TIMES)
+                        self.colour_from = now + COLOUR_LEAD
+                    self.shadow_until = self.colour_from + length
+                    self.shadow_next = max(now + random.uniform(*STRONG_DROP_GAP),
+                                           self.shadow_until + 1.0)
+            else:
+                self.shadow_count += 1
+                if self.shadow_count % SHADOW_SKIP_EVERY != 0:
+                    self.shadow_until = now + SHADOW_SEC
+                self.shadow_next = now + random.uniform(*SHADOW_GAP)
         dark = now < self.shadow_until
-        self.alarm_text_box.set_opacity(0.0 if dark else 1.0)
+        if dark and self.is_colour_flash() and now < self.colour_from:
+            self.alarm_text_box.set_opacity(1.0 - self.lead_fraction(now))  # fading out
+        else:
+            self.alarm_text_box.set_opacity(0.0 if dark else 1.0)
+
+    def is_colour_flash(self):
+        return getattr(self, "drop_colour", (0, 0, 0)) != (0, 0, 0)
+
+    @staticmethod
+    def smooth(x):
+        x = max(0.0, min(1.0, x))
+        return x * x * (3 - 2 * x)
+
+    def lead_fraction(self, now):
+        """0..1 how far the 1-second fade to black before a colour flash has gone."""
+        return self.smooth((now - self.drop_start) / COLOUR_LEAD)
+
+    def colour_envelope(self, now):
+        """0..1 strength of a colour flash after its lead-in: smooth rise out of the
+        black, long hold, slower fall back toward black."""
+        start = getattr(self, "colour_from", now)
+        length = self.shadow_until - start
+        if length <= 0 or now < start:
+            return 0.0
+        u = (now - start) / length
+        smooth = self.smooth
+        if u < COLOUR_RISE:
+            return smooth(u / COLOUR_RISE)
+        if u > 1.0 - COLOUR_FALL:
+            return smooth((1.0 - u) / COLOUR_FALL)
+        return 1.0
 
     def draw_shadow_window(self, win, cr):
         cr.set_operator(cairo.OPERATOR_SOURCE)
-        if time.time() < self.shadow_until:
-            cr.set_source_rgba(0, 0, 0, 1)  # the shadow: whole screen black
+        now = time.time()
+        flashing = now < self.shadow_until
+        colour = flashing and self.is_colour_flash()
+        if flashing and (not colour or now >= self.colour_from):
+            cr.set_source_rgb(0, 0, 0)  # the drop: whole screen black
             cr.paint()
+            if colour:  # the colour swelling up out of the black
+                cr.set_operator(cairo.OPERATOR_OVER)
+                cr.set_source_rgba(*self.drop_colour, self.colour_envelope(now))
+                cr.paint()
         else:
             cr.set_source_rgb(0, 0, 0)  # black surround
             cr.paint()
             w, h = win.get_allocated_width(), win.get_allocated_height()
-            cr.set_source_rgb(*self.fade_colour())  # the 3/4 alarm panel
-            cr.rectangle(w * 0.125, h * 0.125, w * 0.75, h * 0.75)
-            cr.fill()
+            cr.set_source_rgb(*self.fade_colour())
+            if getattr(self, "strong", False):
+                cr.paint()  # strong pulse: the panel is the whole screen
+            else:
+                cr.rectangle(w * 0.125, h * 0.125, w * 0.75, h * 0.75)  # 3/4 panel
+                cr.fill()
+            self.draw_text_card(win, cr)
+            if colour:  # lead-in: everything fading to black before the colour
+                cr.set_operator(cairo.OPERATOR_OVER)
+                cr.set_source_rgba(0, 0, 0, self.lead_fraction(now))
+                cr.paint()
         cr.set_operator(cairo.OPERATOR_OVER)
         return False  # let the text and buttons draw on top
 
     def draw_fade(self, area, cr):
         cr.set_source_rgb(*self.fade_colour())
         cr.paint()
+        self.draw_text_card(area, cr)
 
     # -- check box
     def build_check_content(self):
@@ -1158,12 +1483,21 @@ class SleepWatch(Gtk.Application):
         path = path or self.pick_sound()
         self.player = Gst.ElementFactory.make("playbin", None)
         self.player.set_property("uri", Gst.filename_to_uri(path))
+        self.player.set_property("volume", self.alarm_gain())
         bus = self.player.get_bus()
         bus.add_signal_watch()
         bus.connect("message::eos", lambda *_: self.sound_ended())
         bus.connect("message::error", lambda *_: self.sound_failed(path))
         self.player.set_state(Gst.State.PLAYING)
         self.sound_started = time.time()
+
+    def alarm_gain(self):
+        gain = max(10, min(150, self.cfg["alarm_volume"])) / 100
+        return gain * self.ramp_f if self.ringing else gain
+
+    def volume_changed(self, scale):
+        self.set_setting("alarm_volume", int(round(scale.get_value())))
+        self.apply_alarm_volume()
 
     def sound_ended(self):
         """While the alarm is ringing the sound loops (with random/take-turns picking
@@ -1215,7 +1549,8 @@ class SleepWatch(Gtk.Application):
     def start_mix_player(self, path):
         p = Gst.ElementFactory.make("playbin", None)
         p.set_property("uri", Gst.filename_to_uri(path))
-        p.set_property("volume", random.uniform(*MIX_VOLUME))
+        p.sw_base = random.uniform(*MIX_VOLUME)
+        p.set_property("volume", p.sw_base * self.alarm_gain())
         pan = Gst.ElementFactory.make("audiopanorama", None)
         if pan:
             pan.set_property("panorama", random.uniform(-MIX_PAN, MIX_PAN))
@@ -1282,6 +1617,9 @@ class SleepWatch(Gtk.Application):
         menu.append(Gtk.SeparatorMenuItem())
         item = Gtk.MenuItem(label="Show timeline")
         item.connect("activate", lambda *_: self.show_window())
+        menu.append(item)
+        item = Gtk.MenuItem(label="Inspect a time range…")
+        item.connect("activate", lambda *_: self.open_inspect())
         menu.append(item)
         self.menu_alarm = Gtk.CheckMenuItem(label="Alarm on")
         self.menu_alarm.set_active(self.cfg["alarm_enabled"])
@@ -1416,7 +1754,8 @@ class SleepWatch(Gtk.Application):
         box.pack_start(top, False, False, 0)
 
         # colour is the data on these two, so the bars can be slim
-        self.add_graph(box, "Past week   (scroll sideways for earlier weeks)", "week", 72)
+        self.add_graph(box, "Past week   (scroll sideways for earlier weeks; drag across any "
+                            "graph to inspect that part)", "week", 72)
         self.add_graph(box, "Past 36 hours", "36h", 76)
         self.add_graph(box, "Past 30 minutes   (white ticks = mouse/keyboard input)", "30m", 90)
 
@@ -1434,10 +1773,21 @@ class SleepWatch(Gtk.Application):
         choose.set_tooltip_text("Pick 3–7 sounds for the Soundscape alarm")
         choose.connect("clicked", self.choose_soundscape)
         row.pack_start(choose, False, False, 0)
+        row.pack_start(Gtk.Label(label="   Volume"), False, False, 0)
+        vol = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 10, 150, 5)
+        vol.set_value(self.cfg["alarm_volume"])
+        vol.set_size_request(110, -1)
+        vol.set_value_pos(Gtk.PositionType.RIGHT)
+        vol.connect("format-value", lambda _s, v: f"{v:.0f}%")
+        vol.set_tooltip_text("Alarm loudness. Over 100% makes it louder than the sound "
+                             "file itself, which may distort a little.")
+        vol.connect("value-changed", self.volume_changed)
+        row.pack_start(vol, False, False, 0)
         for label, fn in (("Test sound", lambda *_: self.play_alarm()),
                           ("Test alarm", lambda *_: self.start_ringing("test")),
                           ("Stop sound", lambda *_: self.stop_alarm()),
-                          ("Open sounds folder", self.open_sounds_folder)):
+                          ("Sounds folder", self.open_sounds_folder),
+                          ("Inspect…", lambda *_: self.open_inspect())):
             b = Gtk.Button(label=label)
             b.connect("clicked", fn)
             row.pack_start(b, False, False, 0)
@@ -1486,7 +1836,7 @@ class SleepWatch(Gtk.Application):
 
         row = [lab("Active hours"), hours_picker("watch_from"), lab("to"),
                hours_picker("watch_until"), lab("    Asleep after"),
-               spin(5, 60, 1, self.cfg["idle_limit_min"],
+               spin(1, 180, 1, self.cfg["idle_limit_min"],
                     lambda v: self.set_setting("idle_limit_min", v)),
                lab("min without input")]
         for i, wdg in enumerate(row):
@@ -1494,34 +1844,84 @@ class SleepWatch(Gtk.Application):
 
         row = [check("Alarm window", "alarm_window"), check("Check mode", "check_mode"),
                lab("every"),
-               spin(3, 7, 1, self.cfg["check_interval_min"],
+               spin(1, 30, 1, self.cfg["check_interval_min"],
                     lambda v: self.set_setting("check_interval_min", v)),
                lab("min, shown after"),
-               spin(45, 90, 5, self.cfg["check_quiet_sec"],
+               spin(15, 300, 5, self.cfg["check_quiet_sec"],
                     lambda v: self.set_setting("check_quiet_sec", v)),
                lab("s without input")]
         for i, wdg in enumerate(row):
             grid.attach(wdg, i, 1, 1, 1)
 
+        pulse = Gtk.Box(spacing=8)
+        pulse.pack_start(lab("Alarm window light:"), False, False, 0)
+        pcombo = Gtk.ComboBoxText()
+        pcombo.append("soft", "Soft pulse (standard)")
+        pcombo.append("strong", "Strong pulse: full screen, dim to near-white, blackouts")
+        pcombo.set_active_id(self.cfg["alarm_pulse"])
+        pcombo.connect("changed", self.pulse_chosen)
+        pcombo.set_tooltip_text("Strong pulse fills the screen, swings from nearly black to "
+                                "white and back every 3–6 seconds, and goes black for a moment "
+                                "every 2–6 seconds while bright. Shows the light-sensitivity "
+                                "warning first.")
+        pulse.pack_start(pcombo, False, False, 0)
+        grid.attach(pulse, 0, 2, 7, 1)
+
+        flash = Gtk.Box(spacing=8)
+        flash.pack_start(lab("      Strong pulse flashes:"), False, False, 0)
+        fcombo = Gtk.ComboBoxText()
+        for n, text in ((0, "Always black"), (1, "Every flash in colour"),
+                        (2, "Every 2nd flash in colour"), (3, "Every 3rd flash in colour"),
+                        (4, "Every 4th flash in colour"), (5, "Every 5th flash in colour")):
+            fcombo.append(str(n), text)
+        fcombo.set_active_id(str(self.cfg["flash_colour_every"]))
+        fcombo.connect("changed", lambda c: self.set_setting("flash_colour_every",
+                                                             int(c.get_active_id())))
+        flash.pack_start(fcombo, False, False, 0)
+        rgba = Gdk.RGBA()
+        if not rgba.parse(self.cfg["flash_colour"]):
+            rgba.parse(DEFAULTS["flash_colour"])
+        cbutton = Gtk.ColorButton.new_with_rgba(rgba)
+        cbutton.set_use_alpha(False)
+        cbutton.set_title("Flash colour")
+        cbutton.set_tooltip_text("The colour for the strong pulse's colour flashes. "
+                                 "Saturated red is the riskiest for light sensitivity.")
+        cbutton.connect("color-set", lambda b: self.set_setting(
+            "flash_colour", b.get_rgba().to_string()))
+        flash.pack_start(cbutton, False, False, 0)
+        flash.set_sensitive(self.cfg["alarm_pulse"] == "strong")
+        self.flash_row = flash
+        grid.attach(flash, 0, 3, 7, 1)
+
+        duck = Gtk.Box(spacing=8)
+        duck.pack_start(check("While the alarm rings, turn other sound (videos, music) down to",
+                              "duck_others"), False, False, 0)
+        duck.pack_start(spin(0, 80, 5, self.cfg["duck_level"],
+                             lambda v: self.set_setting("duck_level", v)), False, False, 0)
+        duck.pack_start(lab("% of its volume, then back afterwards"), False, False, 0)
+        grid.attach(duck, 0, 4, 7, 1)
+        grid.attach(check("Rising alarm: start quietly, and over 8–12 seconds raise the alarm "
+                          "to its volume while other sound falls to its level", "ramp"), 0, 5, 7, 1)
+
         grid.attach(check("Carry the alarm on past the end time if I was inactive "
-                          "for most of the last hour", "carry_on"), 0, 2, 7, 1)
+                          "for most of the last hour", "carry_on"), 0, 6, 7, 1)
 
         shadow = Gtk.CheckButton(label="⚠ Shadow drops: brief full-screen black during "
                                        "the alarm (read the light-sensitivity warning)",
                                  active=self.cfg["shadow_drops"])
         shadow.connect("toggled", self.shadow_toggled)
         self.settings_widgets["shadow_drops"] = shadow
-        grid.attach(shadow, 0, 3, 7, 1)
+        grid.attach(shadow, 0, 7, 7, 1)
 
         # video mode
-        grid.attach(Gtk.Separator(), 0, 4, 7, 1)
+        grid.attach(Gtk.Separator(), 0, 8, 7, 1)
         vrow = Gtk.Box(spacing=8)
         vrow.pack_start(check("Video mode: while a video plays, check on me with orbs after",
                               "video_mode"), False, False, 0)
-        vrow.pack_start(spin(10, 120, 5, self.cfg["video_avg_min"],
+        vrow.pack_start(spin(5, 240, 5, self.cfg["video_avg_min"],
                              lambda v: self.set_setting("video_avg_min", v)), False, False, 0)
         vrow.pack_start(lab("min (my usual video length)"), False, False, 0)
-        grid.attach(vrow, 0, 5, 7, 1)
+        grid.attach(vrow, 0, 9, 7, 1)
 
         vrow2 = Gtk.Box(spacing=8)
         learn = check("Learn my usual length", "video_learn")
@@ -1530,11 +1930,11 @@ class SleepWatch(Gtk.Application):
                                f"recorded ({n} so far). Until then the number above is used.")
         vrow2.pack_start(learn, False, False, 0)
         vrow2.pack_start(lab("    Moving the mouse hides the orb for"), False, False, 0)
-        vrow2.pack_start(spin(3, 12, 1, self.cfg["orb_snooze_min"],
+        vrow2.pack_start(spin(1, 60, 1, self.cfg["orb_snooze_min"],
                               lambda v: self.set_setting("orb_snooze_min", v)), False, False, 0)
         vrow2.pack_start(lab("min"), False, False, 0)
         vrow2.pack_start(check("Soft chime with each orb", "orb_chime"), False, False, 12)
-        grid.attach(vrow2, 0, 6, 7, 1)
+        grid.attach(vrow2, 0, 10, 7, 1)
 
         vrow3 = Gtk.Box(spacing=8)
         vrow3.pack_start(lab("Music and podcasts:"), False, False, 0)
@@ -1550,7 +1950,7 @@ class SleepWatch(Gtk.Application):
         note.set_markup("<small>After 3 ignored orbs, the alarm sounds in half the "
                         "normal time unless you move.</small>")
         vrow3.pack_start(note, False, False, 12)
-        grid.attach(vrow3, 0, 7, 7, 1)
+        grid.attach(vrow3, 0, 11, 7, 1)
         return frame
 
     def shadow_toggled(self, cb):
@@ -1559,17 +1959,33 @@ class SleepWatch(Gtk.Application):
             return
         if self.cfg["shadow_drops"]:
             return
-        if self.confirm_shadow_warning():
+        if self.light_warning_ok() or self.confirm_shadow_warning("Turn on shadow drops"):
+            self.set_setting("light_warning_ok", True)
             self.set_setting("shadow_drops", True)
         else:
             cb.set_active(False)  # not acknowledged: stays off
 
-    def confirm_shadow_warning(self):
+    def light_warning_ok(self):
+        """Has the light-sensitivity warning been accepted (now or for shadow drops)?"""
+        return bool(self.cfg.get("light_warning_ok") or self.cfg["shadow_drops"])
+
+    def pulse_chosen(self, combo):
+        mode = combo.get_active_id()
+        if mode == "strong" and not self.light_warning_ok():
+            if not self.confirm_shadow_warning("Turn on strong pulse"):
+                combo.set_active_id("soft")  # not acknowledged: stays soft
+                return
+            self.set_setting("light_warning_ok", True)
+        self.set_setting("alarm_pulse", mode)
+        if getattr(self, "flash_row", None):
+            self.flash_row.set_sensitive(mode == "strong")
+
+    def confirm_shadow_warning(self, button_text):
         """Light-sensitivity warning. Returns True only if explicitly acknowledged."""
         dlg = Gtk.Dialog(title="Light sensitivity warning", transient_for=self.window,
                          modal=True)
         dlg.add_button("Cancel", Gtk.ResponseType.CANCEL)
-        ok = dlg.add_button("Turn on shadow drops", Gtk.ResponseType.OK)
+        ok = dlg.add_button(button_text, Gtk.ResponseType.OK)
         ok.set_sensitive(False)
         dlg.set_default_response(Gtk.ResponseType.CANCEL)
         box = dlg.get_content_area()
@@ -1681,6 +2097,7 @@ class SleepWatch(Gtk.Application):
         area.connect("draw", self.draw_graph)
         area.set_has_tooltip(True)
         area.connect("query-tooltip", self.graph_tooltip)
+        self.enable_drag(area)
         if kind == "week":  # wider than the window, scrolls back through history
             self.week_area, self.week_width = area, None
             self.scroller = Gtk.ScrolledWindow()
@@ -1715,6 +2132,8 @@ class SleepWatch(Gtk.Application):
         return False
 
     def graph_range(self, area):
+        if area.kind == "inspect":
+            return area.t0, area.t1
         now = time.time()
         span = HISTORY_DAYS * 86400 if area.kind == "week" else GRAPHS[area.kind][0]
         return now - span, now
@@ -1727,6 +2146,17 @@ class SleepWatch(Gtk.Application):
                 self.activity, now_min - HISTORY_DAYS * 1440 - 1, now_min,
                 self.cfg["idle_limit_min"]))
         return self.series_cache[1]
+
+    def series_for(self, area):
+        """Drowsiness per minute for what this graph shows."""
+        if area.kind != "inspect":
+            return self.series()
+        m0, m1 = int(area.t0 // 60), int(area.t1 // 60)
+        key = (m0, m1, self.tick_no, self.cfg["idle_limit_min"])
+        if getattr(area, "series_key", None) != key:
+            area.series_key = key
+            area.series = drowsiness_series(self.activity, m0, m1, self.cfg["idle_limit_min"])
+        return area.series
 
     def problem_spans(self):
         """Logged-in gaps, plus runs of minutes where the idle timer couldn't be read."""
@@ -1760,7 +2190,7 @@ class SleepWatch(Gtk.Application):
         x0, x1, top, bottom = self.graph_geometry(area)
         t0, t1 = self.graph_range(area)
         X = lambda t: x0 + (t - t0) / (t1 - t0) * (x1 - x0)  # noqa: E731
-        series = self.series()
+        series = self.series_for(area)
         m0, m1 = int(t0 // 60), int(t1 // 60)
 
         # gradient bar, drawn as runs of the same (rounded) colour
@@ -1795,6 +2225,19 @@ class SleepWatch(Gtk.Application):
                     cr.rectangle(xa, bottom + 2, max(1.5, xb - xa), 5)
                     cr.fill()
 
+        # minutes with input, when an inspected range is short enough to see them
+        if area.kind == "inspect" and t1 - t0 <= 6 * 3600:
+            cr.set_source_rgba(1, 1, 1, 0.85)
+            w = max(1.0, (x1 - x0) * 60 / (t1 - t0) - 1)
+            for m in range(m0, m1 + 1):
+                active, samples, failed = self.activity.get(m, (0, 0, 0))
+                if active and samples - failed > 0:
+                    frac = min(1.0, active / (samples - failed))
+                    hgt = (bottom - top) * (0.15 + 0.4 * frac)
+                    xa = max(x0, X(m * 60))
+                    cr.rectangle(xa, bottom - hgt, min(w, x1 - xa), hgt)
+                    cr.fill()
+
         # individual inputs on the 30-minute graph
         if area.kind == "30m":
             cr.set_source_rgba(1, 1, 1, 0.9)
@@ -1804,14 +2247,19 @@ class SleepWatch(Gtk.Application):
                     cr.fill()
 
         # ticks, labels, day separators (aligned to local time)
-        _, step, label_step, fmt = GRAPHS[area.kind]
+        if area.kind == "inspect":
+            step, label_step, fmt = auto_ticks(t1 - t0, x1 - x0)
+        else:
+            _, step, label_step, fmt = GRAPHS[area.kind]
         cr.set_font_size(11)
         d = dt.datetime.combine(dt.date.fromtimestamp(t0), dt.time())
         while d.timestamp() <= t1:
             ts = d.timestamp()
             if ts >= t0:
                 x = X(ts)
-                midnight = d.hour == 0 and d.minute == 0
+                # strong midnight lines, except on long inspected ranges where
+                # they'd crowd out the data
+                midnight = d.hour == 0 and d.minute == 0 and t1 - t0 <= 10 * 86400
                 cr.set_source_rgba(fg.red, fg.green, fg.blue, 0.9 if midnight else 0.25)
                 cr.set_line_width(1.5 if midnight else 1)
                 cr.move_to(x + 0.5, top - (6 if midnight else 2))
@@ -1841,6 +2289,32 @@ class SleepWatch(Gtk.Application):
                     cr.show_text(text)
                 day = nxt
 
+        # long inspected ranges: dates along the bottom where the day names don't fit
+        if area.kind == "inspect" and label_step is None:
+            every = next((k for k in (1, 2, 7, 14, 30) if (t1 - t0) / (k * 86400) <= (x1 - x0) / 60), 30)
+            cr.set_source_rgba(fg.red, fg.green, fg.blue, 0.85)
+            day = dt.datetime.combine(dt.date.fromtimestamp(t0), dt.time())
+            while day.timestamp() <= t1:
+                if day.timestamp() >= t0 and day.toordinal() % every == 0:
+                    text = day.strftime("%d %b")
+                    x = X(day.timestamp())
+                    if x + 2 + cr.text_extents(text).x_advance <= x1:
+                        cr.move_to(x + 2, h - 8)
+                        cr.show_text(text)
+                day += dt.timedelta(days=1)
+
+        # range being dragged out with the mouse
+        drag = getattr(area, "drag", None)
+        if drag:
+            xa, xb = sorted(drag)
+            cr.set_source_rgba(1, 1, 1, 0.35)
+            cr.rectangle(xa, top, xb - xa, bottom - top)
+            cr.fill()
+            cr.set_source_rgba(fg.red, fg.green, fg.blue, 0.9)
+            cr.set_line_width(1)
+            cr.rectangle(xa + 0.5, top + 0.5, xb - xa - 1, bottom - top - 1)
+            cr.stroke()
+
     def visible_span(self, area, x0, x1):
         """The part of the graph currently on screen (the week graph scrolls)."""
         if area.kind == "week":
@@ -1854,7 +2328,7 @@ class SleepWatch(Gtk.Application):
             return False
         t0, t1 = self.graph_range(area)
         m = int((t0 + (x - x0) / (x1 - x0) * (t1 - t0)) // 60)
-        d = self.series().get(m)
+        d = self.series_for(area).get(m)
         when = f"{dt.datetime.fromtimestamp(m * 60):%a %d %b %H:%M}"
         if d is None:
             t = m * 60 + 30
@@ -1872,6 +2346,228 @@ class SleepWatch(Gtk.Application):
                 text += "   detected sleep"
         tooltip.set_text(text)
         return True
+
+    # -- dragging across a graph: inspect (or, in an inspect window, zoom to) that part
+    def enable_drag(self, area):
+        area.drag = None
+        area.add_events(Gdk.EventMask.BUTTON_PRESS_MASK | Gdk.EventMask.BUTTON_RELEASE_MASK
+                        | Gdk.EventMask.BUTTON1_MOTION_MASK)
+        area.connect("button-press-event", self.drag_begin)
+        area.connect("motion-notify-event", self.drag_motion)
+        area.connect("button-release-event", self.drag_end)
+
+    def x_to_time(self, area, x):
+        x0, x1, _, _ = self.graph_geometry(area)
+        t0, t1 = self.graph_range(area)
+        return t0 + (max(x0, min(x1, x)) - x0) / (x1 - x0) * (t1 - t0)
+
+    def drag_begin(self, area, event):
+        if event.button == 1 and event.type == Gdk.EventType.BUTTON_PRESS:
+            area.drag = [event.x, event.x]
+        return False
+
+    def drag_motion(self, area, event):
+        if area.drag:
+            area.drag[1] = event.x
+            area.queue_draw()
+        return False
+
+    def drag_end(self, area, event):
+        if not area.drag or event.button != 1:
+            return False
+        xa, xb = sorted(area.drag)
+        area.drag = None
+        area.queue_draw()
+        if xb - xa >= 6:  # a real drag, not a click
+            ta, tb = self.x_to_time(area, xa), self.x_to_time(area, xb)
+            if area.kind == "inspect":
+                area.set_range(ta, tb)
+            else:
+                self.open_inspect(ta, tb)
+        return True
+
+    # -- inspect window: any time range, zoomable
+    def default_inspect_range(self):
+        """The most recent active period (e.g. last night 22:00-10:00), up to now."""
+        now = dt.datetime.now()
+        start = dt.datetime.combine(now.date(), parse_hhmm(self.cfg["watch_from"]))
+        if start > now:
+            start -= dt.timedelta(days=1)
+        end = dt.datetime.combine(start.date(), parse_hhmm(self.cfg["watch_until"]))
+        if end <= start:
+            end += dt.timedelta(days=1)
+        if min(now, end) - start < dt.timedelta(minutes=30):  # only just started
+            start -= dt.timedelta(days=1)
+            end -= dt.timedelta(days=1)
+        return start.timestamp(), min(now, end).timestamp()
+
+    @staticmethod
+    def clamp_range(t0, t1):
+        """At least 10 minutes, within the kept history, not past now."""
+        now = time.time()
+        lo = now - KEEP_DAYS * 86400
+        span = max(600.0, min(t1 - t0, now - lo))
+        t0 = max(lo, min(t0, now - span))
+        return t0, t0 + span
+
+    def open_inspect(self, t0=None, t1=None):
+        if t0 is None:
+            t0, t1 = self.default_inspect_range()
+        win = Gtk.Window(title="Sleepwatch: inspect")
+        if self.window and self.window.get_visible():
+            win.set_transient_for(self.window)
+        win.set_default_size(1150, 330)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin=12)
+        win.add(box)
+
+        def date_picker():
+            button = Gtk.MenuButton()
+            cal = Gtk.Calendar()
+            pop = Gtk.Popover()
+            pop.add(cal)
+            cal.show()
+            button.set_popover(pop)
+            button.cal = cal
+
+            def picked(*_):
+                y, m, d = cal.get_date()
+                button.set_label(dt.date(y, m + 1, d).strftime("%a %d %b %Y"))
+            cal.connect("day-selected", picked)
+            cal.connect("day-selected-double-click", lambda *_: pop.popdown())
+            return button
+
+        def time_spin(hi):
+            sp = Gtk.SpinButton.new_with_range(0, hi, 1)
+            sp.set_width_chars(2)
+            sp.connect("output", lambda s: s.set_text(f"{int(s.get_value()):02d}") or True)
+            return sp
+
+        ends = []
+        controls = Gtk.Box(spacing=6)
+        for text in ("From", "to"):
+            controls.pack_start(Gtk.Label(label=text), False, False, 0)
+            dp, hs, ms = date_picker(), time_spin(23), time_spin(59)
+            controls.pack_start(dp, False, False, 0)
+            controls.pack_start(hs, False, False, 0)
+            controls.pack_start(Gtk.Label(label=":"), False, False, 0)
+            controls.pack_start(ms, False, False, 0)
+            ends.append((dp, hs, ms))
+        show = Gtk.Button(label="Show")
+        controls.pack_start(show, False, False, 6)
+
+        nav = Gtk.Box(spacing=4)
+        for label, tip, fn in (("◀", "Earlier", lambda: shift(-0.5)),
+                               ("Zoom out", "Show twice as much", lambda: zoom(2.0, None)),
+                               ("▶", "Later", lambda: shift(0.5)),
+                               ("Last night", "The most recent active hours",
+                                lambda: area.set_range(*self.default_inspect_range()))):
+            b = Gtk.Button(label=label)
+            b.set_tooltip_text(tip)
+            b.connect("clicked", lambda _b, f=fn: f())
+            nav.pack_start(b, False, False, 0)
+        controls.pack_end(nav, False, False, 0)
+        box.pack_start(controls, False, False, 0)
+
+        hint = Gtk.Label(xalign=0)
+        hint.set_markup("<small>Scroll to zoom in or out, drag across the graph to zoom into "
+                        "that part, hover for details. White marks (in ranges up to 6 hours) "
+                        "= minutes with mouse/keyboard input.</small>")
+        box.pack_start(hint, False, False, 0)
+
+        area = Gtk.DrawingArea()
+        area.kind, area.height = "inspect", 150
+        area.set_size_request(-1, area.height)
+        area.connect("draw", self.draw_graph)
+        area.set_has_tooltip(True)
+        area.connect("query-tooltip", self.graph_tooltip)
+        self.enable_drag(area)
+        area.add_events(Gdk.EventMask.SCROLL_MASK)
+        box.pack_start(area, True, True, 0)
+
+        summary = Gtk.Label(xalign=0, wrap=True, selectable=True)
+        box.pack_start(summary, False, False, 0)
+
+        def set_range(a, b):
+            area.t0, area.t1 = self.clamp_range(min(a, b), max(a, b))
+            for (dp, hs, ms), ts in zip(ends, (area.t0, area.t1)):
+                d = dt.datetime.fromtimestamp(ts)
+                dp.cal.select_month(d.month - 1, d.year)
+                dp.cal.select_day(d.day)
+                hs.set_value(d.hour)
+                ms.set_value(d.minute)
+            summary.set_markup(self.inspect_summary(area.t0, area.t1))
+            area.queue_draw()
+        area.set_range = set_range
+
+        def picked_range(*_):
+            out = []
+            for dp, hs, ms in ends:
+                y, m, d = dp.cal.get_date()
+                out.append(dt.datetime(y, m + 1, d, int(hs.get_value()),
+                                       int(ms.get_value())).timestamp())
+            set_range(*out)
+        show.connect("clicked", picked_range)
+
+        def shift(frac):
+            span = area.t1 - area.t0
+            set_range(area.t0 + span * frac, area.t1 + span * frac)
+
+        def zoom(factor, at):
+            span = area.t1 - area.t0
+            at = (area.t0 + area.t1) / 2 if at is None else at
+            rel = (at - area.t0) / span
+            new = span * factor
+            set_range(at - new * rel, at - new * rel + new)
+
+        def scrolled(_a, event):
+            d = event.direction
+            if event.state & Gdk.ModifierType.SHIFT_MASK or d in (Gdk.ScrollDirection.LEFT,
+                                                                  Gdk.ScrollDirection.RIGHT):
+                back = d in (Gdk.ScrollDirection.UP, Gdk.ScrollDirection.LEFT)
+                shift(-0.2 if back else 0.2)
+            elif d == Gdk.ScrollDirection.UP:
+                zoom(0.8, self.x_to_time(area, event.x))
+            elif d == Gdk.ScrollDirection.DOWN:
+                zoom(1.25, self.x_to_time(area, event.x))
+            return True
+        area.connect("scroll-event", scrolled)
+
+        set_range(t0, t1)
+        self.areas.append(area)
+        self.inspect_windows.append(win)
+
+        def closed(*_):
+            if area in self.areas:
+                self.areas.remove(area)
+            if win in self.inspect_windows:
+                self.inspect_windows.remove(win)
+        win.connect("destroy", closed)
+        win.show_all()
+        win.present()
+        return win
+
+    def inspect_summary(self, t0, t1):
+        """Totals for an inspected range, as Pango markup."""
+        m0, m1 = int(t0 // 60), int(t1 // 60)
+        series = drowsiness_series(self.activity, m0, m1 - 1, self.cfg["idle_limit_min"]) \
+            if m1 > m0 else {}
+        used = still = missing = 0
+        for m in range(m0, m1):
+            active, samples, failed = self.activity.get(m, (0, 0, 0))
+            if samples - failed <= 0:
+                missing += 1
+            elif active:
+                used += 1
+            if (series.get(m) or 0) >= 1.0:
+                still += 1
+        sleeps = [(max(a, t0), min(b, t1)) for a, b in self.sleep_spans() if b > t0 and a < t1]
+        slept = sum(b - a for a, b in sleeps)
+        a, b = dt.datetime.fromtimestamp(t0), dt.datetime.fromtimestamp(t1)
+        mins = lambda n: fmt_span(0, n * 60)  # noqa: E731
+        return (f"<b>{a:%a %d %b %H:%M} to {b:%a %d %b %H:%M}</b>  ({fmt_span(t0, t1)})      "
+                f"Input in {mins(used)}  ·  Still past your {self.cfg['idle_limit_min']}-min "
+                f"limit {mins(still)}  ·  No data {mins(missing)}  ·  Detected sleeps: "
+                f"{len(sleeps)}" + (f" ({fmt_span(0, slept)})" if sleeps else ""))
 
 
 USAGE = """Usage: sleepwatch [--background | --version | --help]
